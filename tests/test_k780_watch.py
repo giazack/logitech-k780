@@ -1,7 +1,7 @@
 #!/usr/bin/env python3
-"""Test del watcher: loop, riapplicazione, retry e cambio di configurazione.
+"""Tests for the watcher: loop, reapplication, retries, and config changes.
 
-Nessun dispositivo reale: sysfs, orologio, scrittura e lettura sono iniettati.
+No real device: sysfs, clock, writes and reads are injected.
 """
 
 from __future__ import annotations
@@ -40,7 +40,7 @@ class TestExpectedState(unittest.TestCase):
 
     def test_invalid_mode(self):
         with self.assertRaises(k780_fn.UsageError):
-            watch.expected_state("altre")
+            watch.expected_state("other")
 
 
 class TestApplyMode(unittest.TestCase):
@@ -65,7 +65,7 @@ class TestApplyMode(unittest.TestCase):
         def fake_write(path, payload):
             attempts.append(payload)
             if len(attempts) == 1:
-                raise k780_fn.DeviceWriteError("device occupato")
+                raise k780_fn.DeviceWriteError("device busy")
 
         ok = watch.apply_mode(
             "/dev/hidraw4", "media",
@@ -80,7 +80,7 @@ class TestApplyMode(unittest.TestCase):
 
         def fake_write(path, payload):
             attempts.append(payload)
-            raise k780_fn.DeviceWriteError("errore")
+            raise k780_fn.DeviceWriteError("error")
 
         with patch.object(watch, "log"):
             ok = watch.apply_mode(
@@ -100,7 +100,7 @@ class TestApplyMode(unittest.TestCase):
 
 
 class FakeLoop(unittest.TestCase):
-    """Loop iniettato: un solo run() per test, gli eventi sono nel piano temporale."""
+    """Injected loop: one run() per test, events are on the timeline."""
 
     def setUp(self):
         self.tmp = tempfile.TemporaryDirectory()
@@ -115,7 +115,7 @@ class FakeLoop(unittest.TestCase):
         self.calls = []
         self.logs = []
         self.apply_ok = True
-        self.plan = []  # (tempo, azione): azioni eseguite in discover()
+        self.plan = []  # (time, action): actions executed in discover()
 
     def write_config(self, text):
         self.config_text = text
@@ -167,7 +167,7 @@ class TestWatchLoop(FakeLoop):
         self.schedule(8, lambda: setattr(self, "present", False))
         self.tick(6)
         self.assertEqual([c[1] for c in self.calls], ["function"])
-        self.assertTrue(any("tastiera non presente" in line for line in self.logs))
+        self.assertTrue(any("keyboard not present" in line for line in self.logs))
 
     def test_reapplies_when_node_reappears_with_new_inode(self):
         self.present = True
@@ -178,7 +178,7 @@ class TestWatchLoop(FakeLoop):
     def test_rechecks_state_and_restores_after_reset(self):
         self.present = True
         self.schedule(2, lambda: setattr(self, "state", 1))
-        self.tick(18)  # fino a t=34, oltre RECHECK=30
+        self.tick(18)  # up to t=34, past RECHECK=30
         self.assertEqual(len(self.calls), 2)
         self.assertTrue(any("reset" in line for line in self.logs))
 
@@ -186,7 +186,7 @@ class TestWatchLoop(FakeLoop):
         self.present = True
         self.apply_ok = False
         self.schedule(10, lambda: setattr(self, "apply_ok", True))
-        self.tick(9)  # t=0 fallita; riprova a t=10, poi basta
+        self.tick(9)  # t=0 failed; retry at t=10, then done
         self.assertEqual([c[1] for c in self.calls], ["function", "function"])
         self.assertEqual([c[2] for c in self.calls], [0.0, 10.0])
 
@@ -198,21 +198,21 @@ class TestWatchLoop(FakeLoop):
 
     def test_invalid_config_keeps_last_mode(self):
         self.present = True
-        self.schedule(2, lambda: self.write_config("mode = sbagliato\n"))
+        self.schedule(2, lambda: self.write_config("mode = wrong\n"))
         self.tick(4)
         self.assertEqual([c[1] for c in self.calls], ["function"])
-        self.assertTrue(any("config non valido" in line for line in self.logs))
+        self.assertTrue(any("invalid config" in line for line in self.logs))
 
     def test_invalid_config_at_startup_uses_default_without_crashing(self):
-        self.write_config("mode = sbagliato\n")
+        self.write_config("mode = wrong\n")
         self.present = True
         self.tick(1)
         self.assertEqual([c[1] for c in self.calls], ["function"])
-        self.assertTrue(any("config non valido" in line for line in self.logs))
+        self.assertTrue(any("invalid config" in line for line in self.logs))
 
 
 class TestRequest(unittest.TestCase):
-    """Test del protocollo HID++ 2.0 usato per leggere lo stato."""
+    """Tests for the HID++ 2.0 protocol used to read the state."""
 
     @staticmethod
     def reply(feature=0x00, func=0x00, device=0xFF, payload=b"\x0c"):
@@ -248,7 +248,7 @@ class TestConfigSignature(FakeLoop):
         original = watch.config_signature(self.config)
         info = os.stat(self.config)
         with open(self.config, "w", encoding="utf-8") as fh:
-            fh.write("mode = MEDIAxx\n")  # stessa lunghezza, contenuto diverso
+            fh.write("mode = MEDIAxx\n")  # same length, different content
         os.utime(self.config, ns=(info.st_atime_ns, info.st_mtime_ns))
         self.assertNotEqual(watch.config_signature(self.config), original)
 
@@ -263,15 +263,15 @@ class TestWatchRecovery(FakeLoop):
         self.schedule(2, lambda: setattr(self, "state", 1))
         self.schedule(30, lambda: setattr(self, "apply_ok", False))
         self.schedule(40, lambda: setattr(self, "apply_ok", True))
-        self.tick(25)  # fino a t=48
+        self.tick(25)  # up to t=48
         self.assertEqual([c[2] for c in self.calls], [0.0, 30.0, 40.0])
 
     def test_unreadable_state_forces_blind_rewrite(self):
         self.present = True
         self.schedule(2, lambda: setattr(self, "state", None))
-        self.tick(17)  # t=32, oltre RECHECK
+        self.tick(17)  # t=32, past RECHECK
         self.assertEqual(len(self.calls), 2)
-        self.assertTrue(any("stato non leggibile" in line for line in self.logs))
+        self.assertTrue(any("state unreadable" in line for line in self.logs))
 
 
 if __name__ == "__main__":

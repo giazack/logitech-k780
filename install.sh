@@ -1,21 +1,21 @@
 #!/usr/bin/env bash
 #
-# Installa lo script k780_fn.py e il servizio systemd utente che lo esegue
-# automaticamente al login. La modalità applicata è quella letta dal file di
-# configurazione k780_fn.conf (default: "function", l'unità non passa più
-# nessun argomento in modo esplicito).
+# Installs the k780_fn.py script and the user systemd service that runs it
+# automatically at login. The applied mode is the one read from the
+# configuration file k780_fn.conf (default: "function"; the unit no longer
+# passes any argument explicitly).
 #
-# Uso: ./install.sh
+# Usage: ./install.sh
 set -euo pipefail
 
-# readlink -f risolve il percorso reale: se install.sh viene invocato tramite
-# un symlink, dirname del solo BASH_SOURCE[0] darebbe la directory del link.
+# readlink -f resolves the real path: if install.sh is invoked through
+# a symlink, dirname of BASH_SOURCE[0] alone would give the link's directory.
 SCRIPT_DIR="$(cd "$(dirname "$(readlink -f "${BASH_SOURCE[0]}")")" && pwd)"
 
-# HOME è richiesta per il servizio utente: con set -u un valore non impostato
-# produce un errore bash grezzo, uno vuoto aprirebbe l'installazione sotto /.
+# HOME is required for the user service: with set -u an unset value
+# produces a raw bash error, an empty one would install under /.
 if [[ -z "${HOME:-}" ]]; then
-  echo "ERRORE: variabile HOME non impostata o vuota." >&2
+  echo "ERROR: HOME variable is unset or empty." >&2
   exit 1
 fi
 
@@ -24,65 +24,65 @@ SERVICE_NAME="k780-fn.service"
 SERVICE_SRC="$SCRIPT_DIR/systemd/$SERVICE_NAME"
 SERVICE_DST="$SERVICE_DIR/$SERVICE_NAME"
 
-echo "== Logitech K780 - installazione =="
+echo "== Logitech K780 - installation =="
 
-# 1. Preflight: script principale e unità template devono esistere e leggibili.
+# 1. Preflight: main script and template unit must exist and be readable.
 [[ -r "$SCRIPT_DIR/k780_fn.py" ]] || {
-  echo "ERRORE: script mancante: $SCRIPT_DIR/k780_fn.py" >&2
+  echo "ERROR: missing script: $SCRIPT_DIR/k780_fn.py" >&2
   exit 1
 }
 [[ -r "$SERVICE_SRC" ]] || {
-  echo "ERRORE: unità template mancante: $SERVICE_SRC" >&2
+  echo "ERROR: missing template unit: $SERVICE_SRC" >&2
   exit 1
 }
 
-# 2. Preflight: deve esserci un bus systemd --user (sessione, non solo SSH).
+# 2. Preflight: a systemd --user bus must be present (session, not SSH only).
 [[ -n "${XDG_RUNTIME_DIR:-}" ]] || {
-  echo "ERRORE: nessun bus systemd --user (XDG_RUNTIME_DIR vuoto)." >&2
-  echo "  Accedi da una sessione desktop o abilita il lingering:" >&2
+  echo "ERROR: no systemd --user bus (XDG_RUNTIME_DIR empty)." >&2
+  echo "  Log in from a desktop session or enable lingering:" >&2
   echo "    loginctl enable-linger \"${USER:-$(id -un)}\"" >&2
   exit 1
 }
 systemctl --user show-environment >/dev/null 2>&1 || {
-  echo "ERRORE: systemd --user non risponde (sessione non pronta)." >&2
+  echo "ERROR: systemd --user not responding (session not ready)." >&2
   exit 1
 }
 
-# 3. Rendi lo script eseguibile (per l'esecuzione manuale ./k780_fn.py; il
-#    servizio lo invoca esplicitamente con /usr/bin/env python3).
+# 3. Make the script executable (for manual execution ./k780_fn.py; the
+#    service invokes it explicitly with /usr/bin/env python3).
 chmod +x "$SCRIPT_DIR/k780_fn.py"
 
-# 4. Genera l'unità con i percorsi reali del progetto (sostituzione di @SCRIPT_DIR@).
-#    Si escapano i metacharatteri sed (& | \) per rendere la sostituzione robusta.
-#    Si scrive su un file temporaneo e si fa mv -T -f, per non seguire un
-#    eventuale symlink preesistente in ~/.config/systemd/user.
+# 4. Generate the unit with the project's real paths (replace @SCRIPT_DIR@).
+#    Escape sed metacharacters (& | \) to make the replacement robust.
+#    Write to a temporary file then mv -T -f, so as not to follow any
+#    pre-existing symlink in ~/.config/systemd/user.
 mkdir -p "$SERVICE_DIR"
 if [[ -L "$SERVICE_DST" ]]; then
-  echo "ERRORE: $SERVICE_DST è un symlink; rimuovilo e riprova." >&2
+  echo "ERROR: $SERVICE_DST is a symlink; remove it and retry." >&2
   exit 1
 fi
 if [[ -e "$SERVICE_DST" && ! -f "$SERVICE_DST" ]]; then
-  echo "ERRORE: $SERVICE_DST non è un file regolare (directory); rimuovila e riprova." >&2
+  echo "ERROR: $SERVICE_DST is not a regular file (it is a directory); remove it and retry." >&2
   exit 1
 fi
-# Escaping per i metacharatteri sed (& | \). Inoltre, in ExecStart= systemd
-# espande gli specifier (%h, %U, ...) e le variabili d'ambiente ($VAR): un %
-# letterale va raddoppiato in %% e un $ in $$ (verificato empiricamente:
-# systemd espande $HOME nelle righe ExecStart=). La " è anche un delimitatore
-# di quoting nel parser di ExecStart (con quoting sbilanciato l'unità non si
-# carica): va raddoppiata in \\" così arrivi come \" letterale al parser.
-# L'ordine è essenziale: la " va escapata DOPO s/[\\&|]/\\&/g, altrimenti i
-# backslash introdotti verrebbero raddoppiati.
+# Escaping of sed metacharacters (& | \). Also, in ExecStart= systemd
+# expands specifiers (%h, %U, ...) and environment variables ($VAR): a %
+# literal must be doubled to %% and a $ to $$ (verified empirically:
+# systemd expands $HOME in ExecStart= lines). The " is also a quoting
+# delimiter in the ExecStart parser (with unbalanced quoting the unit will not
+# load): it must be doubled to \\" so the parser receives \" literally.
+# The order is essential: the " must be escaped AFTER s/[\\&|]/\\&/g, otherwise the
+# backslashes introduced would be doubled.
 escaped_dir=$(printf '%s' "$SCRIPT_DIR" | sed -e 's/%/%%/g' -e 's/[\\&|]/\\&/g' -e 's/\$/$$/g' -e 's/"/\\\\"/g')
-# Documentation= è un URI file:: systemd espande gli specifier anche qui,
-# quindi % letterale va scritto %%25 e gli spazi %%20 (verificato con
-# systemd-analyze verify: %20/%25 grezzi produrrebbero "Slot non valido").
-# L'ordine %25 prima di %20 evita riedizione dei %.
-# Limite noto: percorsi contenenti altri caratteri URI-unsafe (# ? o
-# caratteri di controllo) non sono supportati per il link di documentazione,
-# ma il servizio avvia comunque (ExecStart= ora gestisce anche $ e "). I
-# backslash singoli nel percorso sono supportati (systemd li preserva dentro
-# le virgolette); due o più backslash consecutivi no (caso patologico).
+# Documentation= is a file: URI: systemd expands specifiers here too,
+# so a literal % must be written %%25 and spaces %%20 (verified with
+# systemd-analyze verify: raw %20/%25 would produce "Invalid slot").
+# The %25-before-%20 order avoids re-editing the %.
+# Known limitation: paths containing other URI-unsafe characters (# ? or
+# control characters) are not supported for the documentation link,
+# but the service still starts (ExecStart= now handles $ and " too). Single
+# backslashes in the path are supported (systemd preserves them inside
+# quotes); two or more consecutive backslashes are not (pathological case).
 escaped_readme_dir=$(printf '%s' "$SCRIPT_DIR" | sed -e 's/%/%%25/g' -e 's/[\\&|]/\\&/g' -e 's/ /%%20/g')
 tmp_dst="$(mktemp "$SERVICE_DIR/.k780-fn.service.XXXXXX")"
 trap 'rm -f "$tmp_dst"' EXIT
@@ -90,41 +90,41 @@ sed -e "s|@SCRIPT_DIR@|$escaped_dir|g" \
     -e "s|@README_DIR@|$escaped_readme_dir|g" \
     "$SERVICE_SRC" > "$tmp_dst"
 chmod 644 "$tmp_dst"
-# Ricontrollo subito prima della mv (finestra minima tra preflight e rename):
-# il nodo potrebbe essere cambiato nel frattempo. mv -T impedisce che una
-# directory comparsa nel frattempo "assorba" il temporaneo al suo interno.
+# Re-check right before the mv (minimal window between preflight and rename):
+# the node may have changed in the meantime. mv -T prevents a
+# directory that appeared in the meantime from "absorbing" the temporary file.
 if [[ -L "$SERVICE_DST" || ( -e "$SERVICE_DST" && ! -f "$SERVICE_DST" ) ]]; then
-  echo "ERRORE: $SERVICE_DST è cambiato durante l'installazione; rimuovilo e riprova." >&2
+  echo "ERROR: $SERVICE_DST changed during installation; remove it and retry." >&2
   exit 1
 fi
 mv -T -f "$tmp_dst" "$SERVICE_DST"
 trap - EXIT
 
-# 5. Abilita e avvia il servizio.
+# 5. Enable and start the service.
 systemctl --user daemon-reload
 systemctl --user enable "$SERVICE_NAME"
-# restart (non start): su un'unità Type=oneshot già attiva, "start" è un no-op
-# che non riesegue ExecStart; "restart" forza la riesecuzione, così re-eseguire
-# ./install.sh applica subito la scelta di k780_fn.conf.
-# Se l'avvio fallisce (es. k780_fn.conf non valido: lo script esce 2), mostra
-# dove guardare invece di interrompere in silenzio con set -e.
+# restart (not start): on an already active Type=oneshot unit, "start" is a no-op
+# that does not re-run ExecStart; "restart" forces re-execution, so running
+# ./install.sh again applies the k780_fn.conf choice immediately.
+# If startup fails (e.g. invalid k780_fn.conf: the script exits 2), show
+# where to look instead of failing silently with set -e.
 systemctl --user restart "$SERVICE_NAME" || {
-  echo "ERRORE: avvio di $SERVICE_NAME fallito. Dettagli:" >&2
+  echo "ERROR: failed to start $SERVICE_NAME. Details:" >&2
   echo "  journalctl --user -u $SERVICE_NAME -b --no-pager" >&2
   exit 1
 }
 
 echo
-echo "== Stato del servizio =="
+echo "== Service status =="
 systemctl --user status "$SERVICE_NAME" --no-pager || true
 
 echo
-echo "== Verifica dei tasti =="
-# Modalità attesa: delegata al parser di k780_fn.py (load_config_mode), che è
-# la fonte di verità: nessuna duplicazione di logica tra installer e script.
-# Config assente -> default "function". Una config non valida fa uscire lo
-# script con exit 2 e "restart" qui sopra fallisce (il blocco non è raggiunto);
-# il fallback è una difesa teorica.
+echo "== Key check =="
+# Expected mode: delegated to k780_fn.py's parser (load_config_mode), which is
+# the source of truth: no logic duplication between installer and script.
+# Missing config -> "function" default. An invalid config makes the
+# script exit with code 2 and "restart" above fails (this block is not reached);
+# the fallback is only a theoretical defense.
 config_mode="$(python3 - "$SCRIPT_DIR/k780_fn.py" <<'PY'
 import importlib.util
 import sys
@@ -136,20 +136,20 @@ print(m.load_config_mode() or "function")
 PY
 )" || config_mode="function"
 if [[ -f "$SCRIPT_DIR/k780_fn.conf" ]]; then
-    echo "Modalità applicata (da k780_fn.conf): $config_mode."
+    echo "Applied mode (from k780_fn.conf): $config_mode."
 else
-    echo "Nessun file k780_fn.conf: si applica il default 'function'."
+    echo "No k780_fn.conf file: applying the 'function' default."
 fi
 if [[ "$config_mode" == "media" ]]; then
-    echo "Premi F1: emette la funzione speciale."
-    echo "Premi Fn+F1: emette il normale F1."
+    echo "Press F1: emits the special function."
+    echo "Press Fn+F1: emits normal F1."
 else
-    echo "Premi F1: emette il normale F1 (senza premere Fn)."
-    echo "Premi Fn+F1: emette la funzione speciale."
+    echo "Press F1: emits normal F1 (without pressing Fn)."
+    echo "Press Fn+F1: emits the special function."
 fi
 echo
-echo "Per disattivare l'avvio automatico al login:"
+echo "To disable automatic startup at login:"
 echo "  systemctl --user disable $SERVICE_NAME"
-echo "Per togliere completamente il servizio:"
+echo "To remove the service completely:"
 echo "  systemctl --user disable --now $SERVICE_NAME"
 echo "  rm -f '$SERVICE_DST' && systemctl --user daemon-reload"

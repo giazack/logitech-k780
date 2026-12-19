@@ -1,14 +1,14 @@
 [Unit]
-Description=Logitech K780 - applica la modalità Fn dei tasti F1-F12 (k780_fn.conf)
+Description=Logitech K780 - set the Fn mode of the F1-F12 keys (k780_fn.conf)
 Documentation=file:@README_DIR@/README.md
 
 [Service]
 Type=oneshot
-# Lo script è invocato esplicitamente con /usr/bin/env python3: nessun
-# interprete hardcodato in /usr/bin. python3 è risolto nel PATH del manager
-# systemd (che include /usr/bin e /usr/local/bin); per installazioni venv/pyenv
-# è necessario impostare esplicitamente Environment=PATH=<venv>/bin:...
-# Senza argomento lo script legge la modalità da k780_fn.conf (default: function).
+# The script is invoked explicitly with /usr/bin/env python3: no
+# hardcoded interpreter in /usr/bin. python3 is resolved in the PATH of the systemd
+# manager (which includes /usr/bin and /usr/local/bin); for venv/pyenv
+# installations you must set Environment=PATH=<venv>/bin:... explicitly.
+# With no argument the script reads the mode from k780_fn.conf (default: function).
 ExecStart=/usr/bin/env python3 "@SCRIPT_DIR@/k780_fn.py"
 TimeoutStartSec=15
 

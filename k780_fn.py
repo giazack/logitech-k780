@@ -1,30 +1,30 @@
 #!/usr/bin/env python3
 """
-Cambia il comportamento dei tasti F1-F12 della tastiera Logitech K780.
+Changes the behavior of the F1-F12 keys on the Logitech K780 keyboard.
 
-Invia direttamente al dispositivo HID il report che Solaar/Logitech Options
-userebbero per invertire la modalità Fn:
+Sends directly to the HID device the report that Solaar/Logitech Options
+would use to invert Fn mode:
 
-  * modalità "function" (default) -> F1-F12 emettono i tasti funzione standard;
-    Fn+F1-F12 emettono le funzioni speciali (media, luminosità, ecc.).
-  * modalità "media"               -> comportamento di fabbrica (media di default).
+  * "function" mode (default) -> F1-F12 emit standard function keys;
+    Fn+F1-F12 emit special functions (media, brightness, etc.).
+  * "media" mode              -> factory behavior (media by default).
 
-Il valore è memorizzato nella memoria della tastiera: sopravvive al riavvio del
-sistema, ma può azzerarsi se la tastiera viene spenta o disconnessa.
+The value is stored in the keyboard's memory: it survives a system reboot,
+but may be reset if the keyboard is turned off or disconnected.
 
-Senza argomento la modalità viene letta dal file di configurazione
-k780_fn.conf (se presente, nella stessa directory dello script); altrimenti
-si usa la modalità predefinita "function". Ordine di precedenza:
-argomento esplicito su CLI > k780_fn.conf > "function".
+With no argument the mode is read from the configuration file
+k780_fn.conf (if present, in the same directory as the script); otherwise
+the default "function" mode is used. Precedence order:
+explicit CLI argument > k780_fn.conf > "function".
 
-Uso:
-    k780_fn.py                 applica k780_fn.conf (o "function" se non c'è)
-    k780_fn.py media           ripristina la modalità di fabbrica
-    k780_fn.py --device /dev/hidraw3   forza il dispositivo (con validazione)
-    k780_fn.py --short-report  usa il report corto di riserva (diagnostica)
-    k780_fn.py --help          mostra l'help
+Usage:
+    k780_fn.py                 applies k780_fn.conf (or "function" if absent)
+    k780_fn.py media           restores factory behavior
+    k780_fn.py --device /dev/hidraw3   forces the device (with validation)
+    k780_fn.py --short-report  uses the fallback short report (diagnostics)
+    k780_fn.py --help          shows help
 
-Codici di ritorno: 0 = successo, 1 = errore dispositivo/operativo, 2 = uso errato.
+Exit codes: 0 = success, 1 = device/operational error, 2 = incorrect usage.
 """
 
 from __future__ import annotations
@@ -37,24 +37,24 @@ import time
 from typing import NamedTuple
 
 # ---------------------------------------------------------------------------
-# Payload HID (report lunghi da 20 byte, confermati empiricamente).
-# Formato: [report_id][device][subcomando][registro][valore][padding...]
-#   byte 4 = 0x00 -> la fila F1-F12 emette i tasti funzione
-#   byte 4 = 0x01 -> la fila F1-F12 emette le funzioni speciali (di fabbrica)
+# HID payload (20-byte long reports, empirically confirmed).
+# Format: [report_id][device][subcommand][register][value][padding...]
+#   byte 4 = 0x00 -> the F1-F12 row emits function keys
+#   byte 4 = 0x01 -> the F1-F12 row emits special functions (factory default)
 # ---------------------------------------------------------------------------
 LONG_PREFIX_FUNCTION = b"\x11\xff\x0c\x1d\x00"
 LONG_PREFIX_MEDIA = b"\x11\xff\x0c\x1d\x01"
 LONG_LEN = 20
 
-# Report corto di riserva (progetto kbswitch): 7 byte.
+# Fallback short report (kbswitch project): 7 bytes.
 SHORT_PREFIX_FUNCTION = b"\x10\x02\x0c\x1c\x00"
 SHORT_PREFIX_MEDIA = b"\x10\x02\x0c\x1c\x01"
 SHORT_LEN = 7
 
-# Identificatori della tastiera (del dispositivo HID, non del ricevitore).
-# La K780 si presenta con due identità diverse a seconda del collegamento:
-#   * ricevitore Unifying USB -> nome "Logitech K780", bus 0003, product 405b
-#   * Bluetooth diretto      -> nome "Keyboard K780", bus 0005, product b33b
+# Keyboard identifiers (of the HID device, not the receiver).
+# The K780 presents two different identities depending on the connection:
+#   * USB Unifying receiver -> name "Logitech K780", bus 0003, product 405b
+#   * Direct Bluetooth      -> name "Keyboard K780", bus 0005, product b33b
 K780_NAME = "Logitech K780"
 BT_NAME = "Keyboard K780"
 USB_BUS = 0x0003
@@ -67,50 +67,50 @@ K780_IDENTITIES = {
     (BT_BUS, VENDOR_ID, BT_PRODUCT_ID): BT_NAME,
 }
 
-# File di configurazione: nella stessa directory dello script. Contiene la
-# scelta persistente tra le due modalità (vedi load_config_mode()).
+# Configuration file: in the same directory as the script. Holds the
+# persistent choice between the two modes (see load_config_mode()).
 CONFIG_FILENAME = "k780_fn.conf"
 
-# Retry al login: la tastiera potrebbe non essere pronta subito.
+# Retry at login: the keyboard may not be ready immediately.
 DEFAULT_TIMEOUT = 5.0
 DEFAULT_INTERVAL = 0.25
-MAX_DEVICES = 1  # una sola K780 per ricevitore
+MAX_DEVICES = 1  # only one K780 per receiver
 
 DEVICE_PATH_RE = re.compile(r"/dev/hidraw[0-9]+")
 
 
 class K780Error(Exception):
-    """Errore di base dello script."""
+    """Base error for the script."""
 
 
 class UsageError(K780Error):
-    """Argomenti non validi (exit code 2)."""
+    """Invalid arguments (exit code 2)."""
 
 
 class ConfigError(UsageError):
-    """File di configurazione non valido (exit code 2)."""
+    """Invalid configuration file (exit code 2)."""
 
 
 class DeviceNotFoundError(K780Error):
-    """Nessuna K780 rilevata (exit code 1)."""
+    """No K780 detected (exit code 1)."""
 
 
 class DeviceValidationError(K780Error):
-    """Dispositivo non valido o non corrispondente alla K780 (exit code 1)."""
+    """Invalid device or not a K780 (exit code 1)."""
 
 
 class DeviceWriteError(K780Error):
-    """Errore durante la scrittura sul dispositivo (exit code 1)."""
+    """Error while writing to the device (exit code 1)."""
 
 
 # ---------------------------------------------------------------------------
-# Costruzione del payload
+# Payload construction
 # ---------------------------------------------------------------------------
 def build_payload(mode: str, *, short: bool = False) -> bytes:
-    """Restituisce il report HID per la modalità richiesta."""
+    """Returns the HID report for the requested mode."""
     if mode not in ("function", "media"):
-        # Sottoclasse di K780Error per coerenza con il resto del modulo.
-        raise UsageError(f"modalità sconosciuta: {mode!r}")
+        # Subclass of K780Error for consistency with the rest of the module.
+        raise UsageError(f"unknown mode: {mode!r}")
     if short:
         prefix = SHORT_PREFIX_FUNCTION if mode == "function" else SHORT_PREFIX_MEDIA
         return prefix + bytes(SHORT_LEN - len(prefix))
@@ -119,56 +119,56 @@ def build_payload(mode: str, *, short: bool = False) -> bytes:
 
 
 # ---------------------------------------------------------------------------
-# File di configurazione (k780_fn.conf)
+# Configuration file (k780_fn.conf)
 # ---------------------------------------------------------------------------
 def _parse_config_line(line: str, path: str) -> str | None:
-    """Interpreta una riga del file di configurazione (vedi load_config_mode).
+    """Interprets a line from the configuration file (see load_config_mode).
 
-    Restituisce la modalità ('function' o 'media') o None se la riga è vuota,
-    commento o con una chiave sconosciuta. Solleva ConfigError se la riga
-    contiene un valore non valido.
+    Returns the mode ('function' or 'media'), or None if the line is empty,
+    a comment, or has an unknown key. Raises ConfigError if the line
+    contains an invalid value.
 
-    Regole (documentate nel README e nel file stesso):
-      * righe vuote o che iniziano con '#': ignorate;
-      * un '#' introduce un commento anche a fine riga (rimosso prima di
-        distinguere la coppia chiave=valore dallo shorthand);
-      * 'mode = <valore>' (chiave e valore case-insensitive);
-      * una riga senza '=' è trattata come shorthand del valore;
-      * chiavi sconosciute ignorate (il formato è estensibile).
+    Rules (documented in the README and in the file itself):
+      * empty lines or lines starting with '#': ignored;
+      * a '#' also introduces an end-of-line comment (removed before
+        distinguishing a key=value pair from the shorthand);
+      * 'mode = <value>' (key and value case-insensitive);
+      * a line without '=' is treated as a value shorthand;
+      * unknown keys are ignored (the format is extensible).
     """
-    # Rimozione del commento (riga completa o fine riga) prima di decidere se
-    # è una coppia chiave=valore: evita che un '=' dentro un commento (es.
-    # "media # nota: alt=function") confonda il parsing.
+    # Strip comments (whole line or end of line) before deciding whether
+    # this is a key=value pair: prevents an '=' inside a comment (e.g.
+    # "media # note: alt=function") from confusing the parser.
     raw = line.split("#", 1)[0].strip()
     if not raw:
-        return None  # riga vuota o solo commento
+        return None  # empty line or comment only
     if "=" in raw:
         key, _, value = raw.partition("=")
         if key.strip().lower() != "mode":
-            return None  # chiave sconosciuta: ignorata
+            return None  # unknown key: ignored
     else:
         value = raw
     value = value.strip().lower()
     if value not in ("function", "media"):
         raise ConfigError(
-            f"{path}: riga non valida {line.strip()!r}: "
-            "atteso 'mode = function' o 'mode = media'"
+            f"{path}: invalid line {line.strip()!r}: "
+            "expected 'mode = function' or 'mode = media'"
         )
     return value
 
 
 def load_config_mode(config_path: str | None = None) -> str | None:
-    """Legge il file di configurazione e restituisce la modalità scelta.
+    """Reads the configuration file and returns the chosen mode.
 
-    Restituisce None se il file non esiste: in quel caso main() usa il default
-    "function". Solleva ConfigError se il contenuto non è valido.
+    Returns None if the file does not exist: in that case main() uses the
+    default "function". Raises ConfigError if the content is invalid.
 
-    Il percorso predefinito è k780_fn.conf, nella stessa directory dello
-    script; il parametro config_path serve per i test.
+    The default path is k780_fn.conf, in the same directory as the
+    script; the config_path parameter is used by the tests.
     """
     if config_path is None:
-        # realpath (non abspath): se lo script è invocato tramite symlink,
-        # il config va cercato accanto al file reale, non al link.
+        # realpath (not abspath): if the script is invoked via a symlink,
+        # the config must be looked up next to the real file, not the link.
         config_path = os.path.join(
             os.path.dirname(os.path.realpath(__file__)), CONFIG_FILENAME
         )
@@ -179,26 +179,26 @@ def load_config_mode(config_path: str | None = None) -> str | None:
         return None
     except OSError as exc:
         raise ConfigError(
-            f"impossibile leggere {config_path}: {exc.strerror or exc}"
+            f"cannot read {config_path}: {exc.strerror or exc}"
         )
     mode: str | None = None
     for line in content.splitlines():
         parsed_line = _parse_config_line(line, config_path)
         if parsed_line is not None:
-            mode = parsed_line  # l'ultima riga valida vince
+            mode = parsed_line  # the last valid line wins
     if mode is None:
         raise ConfigError(
-            f"{config_path}: nessuna riga 'mode' valida "
-            "(atteso 'mode = function' o 'mode = media')"
+            f"{config_path}: no valid 'mode' line "
+            "(expected 'mode = function' or 'mode = media')"
         )
     return mode
 
 
 # ---------------------------------------------------------------------------
-# Parsing dell'uevent e identificazione della K780
+# Uevent parsing and K780 identification
 # ---------------------------------------------------------------------------
 def parse_uevent(text: str) -> dict[str, str]:
-    """Converte il contenuto di un uevent in un dizionario campo=valore."""
+    """Converts uevent content into a field=value dictionary."""
     props: dict[str, str] = {}
     for line in text.splitlines():
         line = line.strip()
@@ -210,7 +210,7 @@ def parse_uevent(text: str) -> dict[str, str]:
 
 
 def is_k780(props: dict[str, str]) -> bool:
-    """True se l'uevent corrisponde a una Logitech K780 (USB o Bluetooth)."""
+    """True if the uevent matches a Logitech K780 (USB or Bluetooth)."""
     name = props.get("HID_NAME", "").strip()
     hid_id = props.get("HID_ID", "").strip()
     parts = hid_id.split(":")
@@ -227,9 +227,9 @@ def is_k780(props: dict[str, str]) -> bool:
 
 
 def _read_uevent(path: str) -> dict[str, str] | None:
-    """Legge un uevent e ne restituisce il dizionario, o None su errore I/O.
+    """Reads a uevent and returns its dictionary, or None on I/O error.
 
-    errors="replace" evita che un contenuto non UTF-8 interrompa la scansione.
+    errors="replace" prevents non-UTF-8 content from breaking the scan.
     """
     try:
         with open(path, "r", encoding="utf-8", errors="replace") as fh:
@@ -239,10 +239,10 @@ def _read_uevent(path: str) -> dict[str, str] | None:
 
 
 # ---------------------------------------------------------------------------
-# Discovery e validazione dei dispositivi
+# Device discovery and validation
 # ---------------------------------------------------------------------------
 def discover_devices(base: str = "/sys/class/hidraw") -> list[str]:
-    """Ritorna l'elenco dei /dev/hidrawN della K780, in ordine numerico."""
+    """Returns the list of the K780's /dev/hidrawN nodes, in numeric order."""
     found: list[str] = []
     try:
         names = os.listdir(base)
@@ -259,7 +259,7 @@ def discover_devices(base: str = "/sys/class/hidraw") -> list[str]:
 
 
 def validate_device(device: str, base: str = "/sys/class/hidraw") -> bool:
-    """True se il path è un /dev/hidrawN valido e corrispondente a una K780."""
+    """True if the path is a valid /dev/hidrawN matching a K780."""
     if not DEVICE_PATH_RE.fullmatch(device):
         return False
     props = _read_uevent(os.path.join(base, os.path.basename(device), "device", "uevent"))
@@ -271,7 +271,7 @@ def wait_for_devices(
     interval: float = DEFAULT_INTERVAL,
     base: str = "/sys/class/hidraw",
 ) -> list[str]:
-    """Attende (fino a timeout) che una K780 compaia in /dev."""
+    """Waits (up to timeout) for a K780 to appear in /dev."""
     deadline = time.monotonic() + timeout
     while time.monotonic() < deadline:
         devices = discover_devices(base=base)
@@ -282,79 +282,79 @@ def wait_for_devices(
 
 
 # ---------------------------------------------------------------------------
-# Scrittura del report
+# Report writing
 # ---------------------------------------------------------------------------
 def write_report(device: str, payload: bytes) -> None:
-    """Scrive il report al dispositivo. Lancia K780Error con messaggi chiari."""
+    """Writes the report to the device. Raises K780Error with clear messages."""
     if len(payload) not in (LONG_LEN, SHORT_LEN):
-        raise DeviceWriteError(f"report di lunghezza errata: {len(payload)} byte")
-    # Snapshot dell'identità del nodo (rdev) prima della validazione: se
-    # /dev/hidrawN viene riassegnato tra questa lettura e l'apertura
-    # (disconnessione/riaccoppiamento del ricevitore), il confronto con fstat
-    # sotto lo intercetta. Nota: il kernel riutilizza il minor più basso libero,
-    # quindi una periferica che prende il posto di hidrawN potrebbe avere lo
-    # stesso rdev; per questo, dopo l'apertura, si riverifica anche l'identità
-    # sysfs (HID_NAME/HID_ID) prima di scrivere.
+        raise DeviceWriteError(f"report of wrong length: {len(payload)} bytes")
+    # Snapshot the node identity (rdev) before validation: if
+    # /dev/hidrawN is reassigned between this read and the open
+    # (receiver disconnect/re-pair), the comparison with fstat
+    # below catches it. Note: the kernel reuses the lowest free minor,
+    # so a device taking over hidrawN may have the
+    # same rdev; for this reason, after opening, the sysfs identity
+    # (HID_NAME/HID_ID) is also rechecked before writing.
     try:
         expected_rdev = os.stat(device).st_rdev
     except OSError as exc:
         raise DeviceValidationError(
-            f"impossibile verificare {device}: {exc.strerror or exc}"
+            f"cannot verify {device}: {exc.strerror or exc}"
         ) from exc
 
     if not validate_device(device):
-        raise DeviceValidationError(f"{device} non è una Logitech K780 valida")
+        raise DeviceValidationError(f"{device} is not a valid Logitech K780")
 
-    # O_NOFOLLOW è direttamente disponibile (la discovery dipende da /sys,
-    # quindi Linux è prerequisito): nessun fallback silenzioso.
+    # O_NOFOLLOW is directly available (discovery depends on /sys,
+    # so Linux is a prerequisite): no silent fallback.
     flags = os.O_WRONLY | os.O_CLOEXEC | os.O_NOFOLLOW
     try:
         fd = os.open(device, flags)
     except PermissionError as exc:
         raise DeviceWriteError(
-            f"nessun permesso di scrittura su {device}: esegui con sudo oppure "
-            "crea la regola udev opportuna."
+            f"no write permission on {device}: run with sudo or "
+            "create an appropriate udev rule."
         ) from exc
     except FileNotFoundError as exc:
-        raise DeviceWriteError(f"dispositivo non trovato: {device}") from exc
+        raise DeviceWriteError(f"device not found: {device}") from exc
     except OSError as exc:
-        raise DeviceWriteError(f"errore aprendo {device}: {exc.strerror or exc}") from exc
+        raise DeviceWriteError(f"error opening {device}: {exc.strerror or exc}") from exc
 
-    # Si raccoglie l'errore in "pending" per non perdere quello originale se
-    # os.close(fd) solleva a sua volta un OSError in finally.
+    # Store the error in "pending" so the original one is not lost if
+    # os.close(fd) itself raises an OSError in finally.
     pending: K780Error | None = None
     try:
         opened = os.fstat(fd)
         if opened.st_rdev != expected_rdev:
             pending = DeviceValidationError(
-                f"{device} è cambiato tra la lettura iniziale del nodo e l'apertura "
-                "(dispositivo diverso da quello atteso)"
+                f"{device} changed between the initial node read and the open "
+                "(device different from the expected one)"
             )
         elif not stat.S_ISCHR(opened.st_mode):
-            pending = DeviceWriteError(f"{device} non è un dispositivo a caratteri")
+            pending = DeviceWriteError(f"{device} is not a character device")
         elif not validate_device(device):
-            # Riverifica dell'identità sysfs (HID_NAME/HID_ID) subito prima
-            # della scrittura: il kernel riutilizza il minor più basso libero,
-            # quindi un altro dispositivo potrebbe aver preso il posto di
-            # hidrawN con lo stesso rdev (il confronto rdev non lo rileva).
+            # Recheck sysfs identity (HID_NAME/HID_ID) right before
+            # writing: the kernel reuses the lowest free minor,
+            # so another device may have taken over
+            # hidrawN with the same rdev (the rdev comparison does not catch it).
             pending = DeviceValidationError(
-                f"{device} non è più la Logitech K780 validata al momento della scrittura"
+                f"{device} is no longer the Logitech K780 validated at write time"
             )
         else:
             written = os.write(fd, payload)
             if written != len(payload):
                 pending = DeviceWriteError(
-                    f"scrittura parziale su {device}: {written}/{len(payload)} byte"
+                    f"partial write on {device}: {written}/{len(payload)} bytes"
                 )
     except OSError as exc:
-        pending = DeviceWriteError(f"errore su {device}: {exc.strerror or exc}")
+        pending = DeviceWriteError(f"error on {device}: {exc.strerror or exc}")
     finally:
         try:
             os.close(fd)
         except OSError as exc:
             if pending is None:
                 pending = DeviceWriteError(
-                    f"errore chiudendo {device}: {exc.strerror or exc}"
+                    f"error closing {device}: {exc.strerror or exc}"
                 )
 
     if pending is not None:
@@ -364,25 +364,25 @@ def write_report(device: str, payload: bytes) -> None:
 # ---------------------------------------------------------------------------
 # CLI
 # ---------------------------------------------------------------------------
-HELP_TEXT = """Uso: k780_fn.py [function|media] [--device /dev/hidrawN] [--short-report]
+HELP_TEXT = """Usage: k780_fn.py [function|media] [--device /dev/hidrawN] [--short-report]
 
-Senza argomento la modalità viene letta dal file k780_fn.conf (se presente,
-nella stessa directory dello script); altrimenti si imposta la modalità
-"function" (predefinita). Precedenza: argomento CLI > k780_fn.conf > default.
+With no argument the mode is read from the k780_fn.conf file (if present,
+in the same directory as the script); otherwise the default "function"
+mode is set. Precedence: CLI argument > k780_fn.conf > default.
 
-"function" -> F1-F12 emettono i tasti funzione (senza premere Fn).
-"media"    -> comportamento di fabbrica (funzioni media di default).
+"function" -> F1-F12 emit function keys (without pressing Fn).
+"media"    -> factory behavior (media functions by default).
 
-Opzioni:
-  --device PATH   forza il dispositivo /dev/hidrawN (con validazione)
-  --short-report  usa il report corto di riserva (diagnostica)
-  --help, -h      mostra questo help
+Options:
+  --device PATH   force the /dev/hidrawN device (with validation)
+  --short-report  use the fallback short report (diagnostics)
+  --help, -h      show this help
 """
 
 
 class ParsedArgs(NamedTuple):
-    """Argomenti interpretati. mode_given indica se la modalità è stata
-    passata esplicitamente su CLI (e quindi non va letta dal config)."""
+    """Parsed arguments. mode_given indicates whether the mode was
+    passed explicitly on the CLI (and therefore must not be read from config)."""
 
     mode: str
     device: str | None
@@ -391,10 +391,10 @@ class ParsedArgs(NamedTuple):
 
 
 def parse_args(argv: list[str]) -> ParsedArgs | None:
-    """Interpreta gli argomenti.
+    """Parses the arguments.
 
-    Ritorna ParsedArgs(mode, device, short, mode_given). Lancia UsageError su
-    uso errato. Ritorna None se è stato richiesto l'help (già stampato).
+    Returns ParsedArgs(mode, device, short, mode_given). Raises UsageError on
+    incorrect usage. Returns None if help was requested (already printed).
     """
     mode = "function"
     device: str | None = None
@@ -403,8 +403,8 @@ def parse_args(argv: list[str]) -> ParsedArgs | None:
     device_seen = False
     short_seen = False
 
-    # --help ha sempre priorità, anche se compare dopo un argomento non
-    # valido (comportamento atteso, conforme ad argparse).
+    # --help always takes priority, even when it appears after an
+    # invalid argument (expected behavior, consistent with argparse).
     if any(arg in ("--help", "-h") for arg in argv):
         print(HELP_TEXT)
         return None
@@ -415,35 +415,35 @@ def parse_args(argv: list[str]) -> ParsedArgs | None:
 
         if arg == "--device" or arg.startswith("--device="):
             if device_seen:
-                raise UsageError("--device specificato più di una volta")
+                raise UsageError("--device specified more than once")
             device_seen = True
             if arg == "--device":
                 if i + 1 >= len(argv):
-                    raise UsageError("--device richiede un percorso")
+                    raise UsageError("--device requires a path")
                 value = argv[i + 1]
                 i += 1
             else:
                 value = arg.split("=", 1)[1]
             if not DEVICE_PATH_RE.fullmatch(value):
                 raise UsageError(
-                    f"--device deve essere nel formato /dev/hidrawN (ricevuto {value!r})"
+                    f"--device must be in the format /dev/hidrawN (got {value!r})"
                 )
             device = value
 
         elif arg == "--short-report":
             if short_seen:
-                raise UsageError("--short-report specificato più di una volta")
+                raise UsageError("--short-report specified more than once")
             short_seen = True
             short = True
 
         elif arg in ("function", "media"):
             if mode_seen:
-                raise UsageError("modalità specificata più di una volta")
+                raise UsageError("mode specified more than once")
             mode_seen = True
             mode = arg
 
         else:
-            raise UsageError(f"argomento non riconosciuto: {arg!r}")
+            raise UsageError(f"unrecognized argument: {arg!r}")
 
         i += 1
 
@@ -455,32 +455,32 @@ def main(argv: list[str] | None = None) -> int:
     try:
         parsed = parse_args(argv)
     except UsageError as exc:
-        print(f"ERRORE: {exc}", file=sys.stderr)
+        print(f"ERROR: {exc}", file=sys.stderr)
         return 2
 
-    if parsed is None:  # help richiesto
+    if parsed is None:  # help requested
         return 0
 
     mode, device, short = parsed.mode, parsed.device, parsed.short
-    # Suffisso del messaggio di successo: indica da dove viene la modalità.
+    # Success message suffix: indicates where the mode came from.
     source = ""
     try:
         if not parsed.mode_given:
-            # Nessuna modalità su CLI: la scelta viene dal file di configurazione
-            # (se presente), altrimenti resta il default "function".
+            # No mode on CLI: the choice comes from the configuration file
+            # (if present), otherwise the default "function" remains.
             config_mode = load_config_mode()
             if config_mode is not None:
                 mode = config_mode
-                source = f" (modalità letta da {CONFIG_FILENAME})"
-        # Difensivo: se in futuro una modalità non valida arrivasse qui,
-        # build_payload solleva UsageError (exit 2) invece di un traceback.
+                source = f" (mode read from {CONFIG_FILENAME})"
+        # Defensive: if an invalid mode ever reaches here in the future,
+        # build_payload raises UsageError (exit 2) instead of a traceback.
         payload = build_payload(mode, short=short)
     except UsageError as exc:
-        print(f"ERRORE: {exc}", file=sys.stderr)
+        print(f"ERROR: {exc}", file=sys.stderr)
         return 2
-    label = "tasti funzione (F1-F12)" if mode == "function" else "funzioni media (di fabbrica)"
+    label = "function keys (F1-F12)" if mode == "function" else "media functions (factory default)"
 
-    # Risoluzione del dispositivo. La validazione finale è in write_report.
+    # Device resolution. Final validation is in write_report.
     try:
         if device is not None:
             devices = [device]
@@ -488,33 +488,33 @@ def main(argv: list[str] | None = None) -> int:
             devices = wait_for_devices()
             if not devices:
                 raise DeviceNotFoundError(
-                    "tastiera Logitech K780 non trovata. Assicurati che sia "
-                    "accesa e collegata al ricevitore Unifying oppure via Bluetooth."
+                    "Logitech K780 keyboard not found. Make sure it is "
+                    "powered on and connected to the Unifying receiver or via Bluetooth."
                 )
     except DeviceNotFoundError as exc:
-        print(f"ERRORE: {exc}", file=sys.stderr)
+        print(f"ERROR: {exc}", file=sys.stderr)
         return 1
 
     if len(devices) > MAX_DEVICES:
         print(
-            f"ATTENZIONE: trovate {len(devices)} K780; ne scrivo su {MAX_DEVICES} "
-            f"(la prima: {devices[0]}). Usa --device per scegliere quella corretta.",
+            f"WARNING: found {len(devices)} K780 keyboards; writing to {MAX_DEVICES} "
+            f"(the first one: {devices[0]}). Use --device to choose the correct one.",
             file=sys.stderr,
         )
 
-    # Scrittura sul dispositivo trovato.
+    # Write to the discovered device.
     ok = True
     for target in devices[:MAX_DEVICES]:
         try:
             write_report(target, payload)
         except K780Error as exc:
-            print(f"ERRORE: {exc}", file=sys.stderr)
+            print(f"ERROR: {exc}", file=sys.stderr)
             ok = False
 
     if not ok:
         return 1
 
-    print(f"Fatto: la K780 ora usa {label} come valore di default{source}.")
+    print(f"Done: the K780 now uses {label} as its default{source}.")
     return 0
 
 

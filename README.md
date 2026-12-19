@@ -1,197 +1,197 @@
-# Logitech K780 — tasti funzione F1–F12 senza premere Fn
+# Logitech K780 — F1–F12 function keys without pressing Fn
 
-Questo progetto permette di cambiare il comportamento dei tasti di funzione
-della tastiera **Logitech K780**:
+This project lets you change the behavior of the function keys
+of the **Logitech K780** keyboard:
 
-- **modalità `function` (consigliata, default)** → premendo **F1–F12** si
-  ottengono i normali tasti funzione (es. `F5` per aggiorna, `F11` per
-  fullscreen); premendo **Fn+F1–F12** si ottengono le funzioni speciali
-  (volume, luminosità, retroilluminazione, ecc.).
-- **modalità `media`** → comportamento di fabbrica, cioè le funzioni speciali
-  premono per prime e i tasti funzione richiedono Fn.
+- **`function` mode (recommended, default)** → pressing **F1–F12** yields
+  the normal function keys (e.g. `F5` to refresh, `F11` for
+  fullscreen); pressing **Fn+F1–F12** yields the special functions
+  (volume, brightness, backlight, etc.).
+- **`media` mode** → factory behavior, i.e. the special functions
+  take priority and the function keys require Fn.
 
-La modalità da applicare (a ogni esecuzione manuale o al login, tramite il
-servizio) si sceglie editando il file di configurazione **`k780_fn.conf`**,
-nella stessa directory dello script: vedi la sezione dedicata più avanti.
+The mode to apply (on every manual run or at login, via the
+service) is chosen by editing the configuration file **`k780_fn.conf`**,
+in the same directory as the script: see the dedicated section below.
 
-Il progetto invia direttamente al dispositivo HID il report che Solaar /
-Logitech Options userebbero per invertire la modalità Fn. **Non serve
-installare Solaar** né alcun software di Logitech: solo Python 3 (libreria
-standard) e la tastiera collegata (ricevitore Unifying USB o Bluetooth).
+The project sends directly to the HID device the report that Solaar /
+Logitech Options would use to invert the Fn mode. **There is no need to
+install Solaar** or any Logitech software: just Python 3 (standard
+library) and the connected keyboard (USB Unifying receiver or Bluetooth).
 
-> ⚠️ L'operazione è **idempotente** e non tocca altri dispositivi. Il valore è
-> memorizzato nella memoria della tastiera, quindi sopravvive al riavvio del
-> sistema; può però azzerarsi se la tastiera viene spenta o disconnessa
-> (in quel caso ri-esecuzione manuale o, per il login, il servizio systemd).
+> ⚠️ The operation is **idempotent** and does not affect other devices. The value is
+> stored in the keyboard's memory, so it survives a system
+> reboot; however, it may reset if the keyboard is powered off or disconnected
+> (in that case, run the script manually again or, at login, the systemd service).
 
-### Come funziona in breve
+### How it works, briefly
 
-1. lo script legge la modalità scelta da `k780_fn.conf` (o dal comando su CLI,
-   o il default `function` se il file non esiste);
-2. cerca la K780 in `/sys/class/hidraw/*/device/uevent` (`HID_NAME` + `HID_ID`:
-   ricevitore Unifying `Logitech K780` / bus `0003` / product `405b`, oppure
-   Bluetooth diretto `Keyboard K780` / bus `0005` / product `b33b`);
-3. apre `/dev/hidrawN` con `O_NOFOLLOW` e ci scrive il report HID++ di 20 byte
-   (comando "Fn inversion" già usato da Solaar/Logitech Options);
-4. la tastiera memorizza la scelta nelle proprie NVRAM: sopravvive al riavvio
-   del sistema senza bisogno di alcun software.
+1. the script reads the chosen mode from `k780_fn.conf` (or from the CLI command,
+   or the default `function` if the file does not exist);
+2. it looks for the K780 in `/sys/class/hidraw/*/device/uevent` (`HID_NAME` + `HID_ID`:
+   Unifying receiver `Logitech K780` / bus `0003` / product `405b`, or
+   direct Bluetooth `Keyboard K780` / bus `0005` / product `b33b`);
+3. it opens `/dev/hidrawN` with `O_NOFOLLOW` and writes the 20-byte HID++ report
+   (the "Fn inversion" command already used by Solaar/Logitech Options);
+4. the keyboard stores the choice in its NVRAM: it survives a system
+   reboot without any software.
 
 ---
 
-## Struttura
+## Structure
 
 ```
 logitechk780/
-├── k780_fn.py            # script principale (Python, dipendenze: nessuna)
-├── k780_fn.conf          # file di configurazione (scelta persistente Fn/no-Fn)
-├── install.sh            # installa script + servizio systemd utente
+├── k780_fn.py            # main script (Python, no dependencies)
+├── k780_fn.conf          # configuration file (persistent Fn/no-Fn choice)
+├── install.sh            # installs the script + user systemd service
 ├── systemd/
-│   └── k780-fn.service   # unità systemd --user (oneshot, al login)
+│   └── k780-fn.service   # systemd --user unit (oneshot, at login)
 ├── tests/
-│   └── test_k780_fn.py   # test unitari (non toccano l'hardware)
-└── README.md             # questo documento
+│   └── test_k780_fn.py   # unit tests (do not touch the hardware)
+└── README.md             # this document
 ```
 
-## Requisiti
+## Requirements
 
-- **Linux** (la discovery dipende da `/sys/class/hidraw`, il servizio è
-  systemd e l'apertura dei device usa `O_NOFOLLOW`)
+- **Linux** (discovery depends on `/sys/class/hidraw`, the service is
+  systemd and device opening uses `O_NOFOLLOW`)
 - Python 3.7+
-- Tastiera K780 accesa e collegata al ricevitore Unifying USB oppure via
+- K780 keyboard powered on and connected to the USB Unifying receiver or via
   Bluetooth
-- Permesso di scrittura su `/dev/hidraw*` della K780 (su chi esegue lo script
-  l'accesso è già dato via ACL; in caso contrario basta una regola udev o `sudo`)
+- Write permission on the K780's `/dev/hidraw*` (the user running the script
+  already has access via ACL; otherwise a udev rule or `sudo` is enough)
 
 ---
 
-## Uso manuale
+## Manual use
 
 ```bash
 cd ~/SCRIPTS/logitechk780
 
-# applica la modalità scelta in k780_fn.conf
-# (se il file non esiste, imposta "function")
+# apply the mode chosen in k780_fn.conf
+# (if the file does not exist, set "function")
 python3 k780_fn.py
 
-# ripristina il comportamento di fabbrica (funzioni media di default)
+# restore factory behavior (media functions by default)
 python3 k780_fn.py media
 
-# forza un dispositivo specifico (dopo verifica sysfs)
+# force a specific device (after verifying sysfs)
 python3 k780_fn.py --device /dev/hidraw3 function
 
-# report corto di riserva, da usare solo se il report da 20 byte non funziona
+# fallback short report, only use if the 20-byte report does not work
 python3 k780_fn.py --short-report
 
 # help
 python3 k780_fn.py --help
 ```
 
-L'output è in italiano e il codice di ritorno è:
+The output messages and return codes are:
 
-| Codice | Significato |
+| Code | Meaning |
 |--------|-------------|
-| `0`    | successo |
-| `1`    | errore dispositivo (non trovata, permessi, scrittura parziale) |
-| `2`    | uso errato (argomenti CLI non validi o `k780_fn.conf` non valido) |
+| `0`    | success |
+| `1`    | device error (not found, permissions, partial write) |
+| `2`    | bad usage (invalid CLI arguments or invalid `k780_fn.conf`) |
 
-Se la tastiera non è rilevata subito, lo script attende fino a **5 secondi**
-prima di dichiararla mancante.
+If the keyboard is not detected immediately, the script waits up to **5 seconds**
+before reporting it as missing.
 
 ---
 
-## File di configurazione `k780_fn.conf`
+## Configuration file `k780_fn.conf`
 
-Il file `k780_fn.conf`, nella stessa directory dello script, contiene la
-scelta **persistente** tra i due comportamenti dei tasti F1–F12. Basta
-modificarlo e (ri)eseguire lo script senza argomenti: la scelta viene inviata
-alla tastiera, che la memorizza nella sua memoria (sopravvive al riavvio del
-sistema). Al login se ne occupa il servizio systemd (che invoca lo script
-senza argomenti, quindi legge proprio questo file).
+The `k780_fn.conf` file, in the same directory as the script, contains the
+**persistent** choice between the two F1–F12 key behaviors. Simply
+edit it and (re)run the script without arguments: the choice is sent
+to the keyboard, which stores it in its memory (survives a system
+reboot). At login, the systemd service takes care of it (it invokes the
+script without arguments, so it reads exactly this file).
 
-Formato (le righe che iniziano con `#` sono commenti):
+Format (lines starting with `#` are comments):
 
 ```
-# function -> F1-F12 emettono i tasti funzione (senza premere Fn)
-# media    -> comportamento di fabbrica (funzioni media di default)
+# function -> F1-F12 emit the function keys (without pressing Fn)
+# media    -> factory behavior (media functions by default)
 mode = function
 ```
 
-- `mode = function` → **senza Fn**: premendo F1–F12 si ottiene il normale
-  tasto funzione; le funzioni speciali (volume, luminosità, ecc.) richiedono
+- `mode = function` → **without Fn**: pressing F1–F12 yields the normal
+  function key; the special functions (volume, brightness, etc.) require
   Fn+F1–F12.
-- `mode = media` → **con Fn**: comportamento di fabbrica, le funzioni
-  speciali premono per prime e i tasti funzione richiedono Fn.
+- `mode = media` → **with Fn**: factory behavior, the special
+  functions take priority and the function keys require Fn.
 
-Regole di lettura (implementate da `load_config_mode()`):
+Parsing rules (implemented by `load_config_mode()`):
 
-- se il file non esiste, il default è `function`;
-- righe vuote e commenti (`#`, anche a fine riga) ignorati;
-- la chiave è `mode` (case-insensitive); le chiavi sconosciute sono ignorate;
-- il valore è `function` o `media` (case-insensitive); una riga senza `=` è
-  trattata come shorthand del valore (`media` equivale a `mode = media`);
-- se compare più di una riga `mode` valida, vince l'ultima;
-- contenuto non valido (valore fuori lista, file senza riga `mode`) →
-  `ConfigError` con exit code `2` e un messaggio chiaro su stderr.
+- if the file does not exist, the default is `function`;
+- blank lines and comments (`#`, including at end of line) are ignored;
+- the key is `mode` (case-insensitive); unknown keys are ignored;
+- the value is `function` or `media` (case-insensitive); a line without `=` is
+  treated as a shorthand for the value (`media` is equivalent to `mode = media`);
+- if more than one valid `mode` line appears, the last one wins;
+- invalid content (value not in the list, file with no `mode` line) →
+  `ConfigError` with exit code `2` and a clear message on stderr.
 
-**Precedenza:** argomento esplicito su CLI > `k780_fn.conf` > default
-`function`. Quindi:
+**Precedence:** explicit CLI argument > `k780_fn.conf` > `function`
+default. Therefore:
 
 ```bash
-# usa il config (senza argomenti)
+# use the config (no arguments)
 python3 k780_fn.py
 
-# forza media, ignorando il config
+# force media, ignoring the config
 python3 k780_fn.py media
 ```
 
-Dopo aver modificato il file, per applicare subito la nuova scelta senza
-attendere il prossimo login: `systemctl --user restart k780-fn.service`
-(se il servizio è installato), oppure riesegui lo script senza argomenti.
+After editing the file, to apply the new choice immediately without
+waiting for the next login: `systemctl --user restart k780-fn.service`
+(if the service is installed), or run the script again without arguments.
 
-> ⚠️ **Servizio già installato prima di questa modifica:** l'unità
-> `k780-fn.service` precedente forzava `function` al login (ExecStart con
-> l'argomento esplicito). Per far applicare al login la scelta del file di
-> configurazione, riesegui `./install.sh`: rigenera l'unità senza argomenti.
+> ⚠️ **Service already installed before this change:** the previous
+> `k780-fn.service` unit forced `function` at login (ExecStart with
+> an explicit argument). To have the configuration file's choice applied at
+> login, run `./install.sh` again: it regenerates the unit without arguments.
 
 ---
 
-## Attivazione automatica al login
+## Automatic activation at login
 
-Il servizio systemd utente (`k780-fn.service`) esegue lo script **senza
-argomenti**: la modalità è quindi letta da `k780_fn.conf` (o, se il file non
-esiste, si applica il default `function`) all'avvio della sessione.
+The user systemd service (`k780-fn.service`) runs the script **without
+arguments**: the mode is therefore read from `k780_fn.conf` (or, if the file
+does not exist, the `function` default is applied) at session startup.
 
-### Installazione (consigliata)
+### Installation (recommended)
 
 ```bash
 cd ~/SCRIPTS/logitechk780
 ./install.sh
 ```
 
-Lo script di installazione copia l'unità in `~/.config/systemd/user/`, la
-ricarica, la abilita e la avvia.
+The installation script copies the unit to `~/.config/systemd/user/`,
+reloads it, enables it and starts it.
 
-### Verifica
+### Verification
 
 ```bash
-systemctl --user is-enabled k780-fn.service   # deve dire "enabled"
+systemctl --user is-enabled k780-fn.service   # should say "enabled"
 systemctl --user status k780-fn.service --no-pager
 journalctl --user -u k780-fn.service -b --no-pager
 ```
 
-### Disattivazione
+### Disabling
 
 ```bash
-# disabilita l'avvio automatico (ma lascia il file)
+# disable automatic startup (but keep the file)
 systemctl --user disable k780-fn.service
 
-# rimuove completamente il servizio
+# completely remove the service
 systemctl --user disable --now k780-fn.service
 rm -f ~/.config/systemd/user/k780-fn.service
 systemctl --user daemon-reload
 ```
 
-Prima di rimuovere il servizio conviene ripristinare la modalità di fabbrica:
+Before removing the service, it is a good idea to restore factory mode:
 
 ```bash
 python3 ~/SCRIPTS/logitechk780/k780_fn.py media
@@ -206,133 +206,133 @@ cd ~/SCRIPTS/logitechk780
 python3 -m unittest tests.test_k780_fn -v
 ```
 
-I test usano un sysfs finto in una directory temporanea: non toccano `/dev`,
-`/sys` reali né la tastiera.
+The tests use a fake sysfs in a temporary directory: they do not touch the real
+`/dev`, `/sys` or the keyboard.
 
 ---
 
 ## Troubleshooting
 
-### "tastiera Logitech K780 non trovata"
+### "Logitech K780 keyboard not found"
 
-- Assicurati che la K780 sia **accesa** e collegata (ricevitore Unifying o
-  Bluetooth). La discovery legge `/sys/class/hidraw/hidraw*/device/uevent` e
-  cerca `HID_NAME=Logitech K780` + `HID_ID=...0000405B` (Unifying USB) oppure
+- Make sure the K780 is **powered on** and connected (Unifying receiver or
+  Bluetooth). Discovery reads `/sys/class/hidraw/hidraw*/device/uevent` and
+  looks for `HID_NAME=Logitech K780` + `HID_ID=...0000405B` (Unifying USB) or
   `HID_NAME=Keyboard K780` + `HID_ID=...0000B33B` (Bluetooth).
-- Verifica con `ls -l /dev/hidraw*` e `for h in /sys/class/hidraw/hidraw*; do
+- Check with `ls -l /dev/hidraw*` and `for h in /sys/class/hidraw/hidraw*; do
   grep HID_NAME $h/device/uevent; done`.
 
-### Trovate più di una K780
+### More than one K780 found
 
-Con più ricevitori o dispositivi possono esistere più istanze. Lo script ne
-scrive solo una (la prima) e stampa un avviso; usa `--device /dev/hidrawN` per
-scegliere quella corretta.
+With multiple receivers or devices, several instances may exist. The script
+writes to only one (the first) and prints a warning; use `--device /dev/hidrawN`
+to select the correct one.
 
-### "nessun permesso di scrittura"
+### "no write permission"
 
-Il dispositivo `/dev/hidrawN` è di root. Due soluzioni:
+The `/dev/hidrawN` device is owned by root. Two solutions:
 
-1. **ACL già presente** (caso del tuo utente): funziona senza sudo.
-2. **Regola udev** per rendere il dispositivo scrivibile al tuo utente.
-   Attenzione: `405b` è il product ID **HID** della tastiera, mentre il
-   dispositivo USB padre (il ricevitore Unifying) è `046d:c52b`. La regola
-   va quindi agganciata al dispositivo HID figlio, verificando gli attributi
-   reali con:
+1. **ACL already present** (your user's case): works without sudo.
+2. **udev rule** to make the device writable by your user.
+   Note: `405b` is the keyboard's **HID** product ID, while the
+   parent USB device (the Unifying receiver) is `046d:c52b`. The rule
+   must therefore be attached to the child HID device, checking the actual
+   attributes with:
 
    ```bash
    udevadm info -a -n /dev/hidraw3 | grep -E 'name|idVendor|idProduct'
    ```
 
-   Regola tipica (da adattare all'output trovato):
+   Typical rule (adapt it to the output you find):
 
    ```
    ACTION=="add", SUBSYSTEM=="hidraw", ATTRS{name}=="Logitech K780", MODE="0660", GROUP="input"
    ```
 
-   Poi `sudo udevadm control --reload && sudo udevadm trigger`.
+   Then `sudo udevadm control --reload && sudo udevadm trigger`.
 
-### Il cambio non ha effetto
+### The change has no effect
 
-- Riavvia la tastiera (spegni e accendi) e riprova.
-- Prova il report corto di riserva: `python3 k780_fn.py --short-report`.
-- Verifica su Windows con Logitech Options che la modalità venga letta come
-  attesa.
+- Power-cycle the keyboard (turn it off and on) and try again.
+- Try the fallback short report: `python3 k780_fn.py --short-report`.
+- Check on Windows with Logitech Options that the mode is read as
+  expected.
 
-### Il setting si azzera dopo lo spegnimento della tastiera
+### The setting resets after the keyboard is powered off
 
-È un comportamento noto del firmware. Il servizio al login lo riapplica a ogni
-avvio della sessione. Se vuoi che venga riapplicato anche quando la tastiera
-viene spenta e riaccesa a sistema già acceso, è possibile aggiungere una regola
-udev aggiuntiva (non inclusa in questo progetto per mantenerlo semplice).
+This is a known firmware behavior. The login service reapplies it at every
+session startup. If you want it reapplied also when the keyboard is
+powered off and on while the system is already running, you can add an extra
+udev rule (not included in this project to keep it simple).
 
-### Il servizio fallisce al login (errore di configurazione nel journal)
+### The service fails at login (configuration error in the journal)
 
-Il file `k780_fn.conf` esiste ma contiene una riga non valida (valore fuori da
-`function`/`media`, o nessuna riga `mode` valida). Il motivo è nel log:
+The `k780_fn.conf` file exists but contains an invalid line (a value outside
+`function`/`media`, or no valid `mode` line). The reason is in the log:
 
 ```bash
 journalctl --user -u k780-fn.service -b --no-pager
 ```
 
-Correggi il file, oppure cancellalo per tornare al default `function`
-(riesegui `./install.sh` se l'unità non è stata aggiornata di recente).
+Fix the file, or delete it to return to the `function` default
+(run `./install.sh` again if the unit has not been updated recently).
 
 ---
 
-## Note tecniche sul protocollo
+## Technical notes on the protocol
 
-Il report inviato alla K780 è il comando HID++ "Fn inversion" già usato da
-Solaar/Logitech Options, nella forma lunga da 20 byte:
+The report sent to the K780 is the HID++ "Fn inversion" command already used by
+Solaar/Logitech Options, in the 20-byte long form:
 
 ```
-11 ff 0c 1d 00 00 ... 00   ->  F1-F12 emettono i tasti funzione
-11 ff 0c 1d 01 00 ... 00   ->  F1-F12 emettono le funzioni media (di fabbrica)
+11 ff 0c 1d 00 00 ... 00   ->  F1-F12 emit the function keys
+11 ff 0c 1d 01 00 ... 00   ->  F1-F12 emit the media functions (factory default)
 ```
 
-Questa forma è quella confermata empiricamente dalle community (gist di
-andrejcremoznik, issue Solaar #437). Il report corto da 7 byte
-(`10 02 0c 1c 00/01 ...`) è un'alternativa diagnostica.
+This form is the one empirically confirmed by the community (gist by
+andrejcremoznik, Solaar issue #437). The 7-byte short report
+(`10 02 0c 1c 00/01 ...`) is a diagnostic alternative.
 
-> Le informazioni qui raccolte provengono da reverse engineering della
-> community; Logitech non supporta ufficialmente questa modifica su Linux.
-> Usi a tuo rischio, ma il comando è idempotente e non danneggia la tastiera.
+> The information collected here comes from community reverse engineering;
+> Logitech does not officially support this modification on Linux.
+> Use it at your own risk, but the command is idempotent and does not damage the keyboard.
 
 ---
 
-## Watcher: riapplica la modalità quando la K780 si riconnette
+## Watcher: reapply the mode when the K780 reconnects
 
-`k780_fn.service` è un `oneshot`: al boot applica `k780_fn.conf`, ma la K780 si
-resetta al default di fabbrica (**media**, tasti funzione con Fn) a ogni
-accensione/riconnessione. `k780_watch.py` resta in memoria e ripristina la
-modalità configurata appena il dispositivo HID ricompare.
+`k780_fn.service` is a `oneshot`: at boot it applies `k780_fn.conf`, but the K780
+resets to the factory default (**media**, function keys with Fn) on every
+power-on/reconnect. `k780_watch.py` stays in memory and restores the
+configured mode as soon as the HID device reappears.
 
-- Scansione di `/sys/class/hidraw/*/device/uevent` ogni **2 s**: nessun traffico
-  HID e nessun log quando la tastiera è assente.
-- Rileva la "nuova" K780 confrontando `st_dev`/`st_ino` del nodo `/dev/hidrawN`
-  (il numero può essere lo stesso, l'inode no): scrive una sola volta per
-  connessione, con retry brevi se il device non è ancora pronto.
-- Verifica opzionale dello stato via HID++ 2.0 feature `40A2` (0 = function,
-  1 = media) e ricontrollo ogni **30 s** mentre la tastiera è presente, per
-  intercettare un reset senza che il nodo sparisca. Se la lettura non risponde
-  (es. ricevitore Unifying), la scrittura è considerata riuscita se il kernel
-  l'ha accettata.
-- Rileva modifiche a `k780_fn.conf` (mtime + dimensione) e riapplica senza
-  riavviare il servizio; un config non valido viene segnalato e si mantiene
-  l'ultima modalità valida, senza interrompere il watcher.
-- Riconosce sia la K780 via Unifying USB (`Logitech K780`, bus `0003`,
-  product `405b`) sia quella via Bluetooth (`Keyboard K780`, bus `0005`,
+- Scans `/sys/class/hidraw/*/device/uevent` every **2 s**: no HID traffic
+  and no log output when the keyboard is absent.
+- Detects the "new" K780 by comparing `st_dev`/`st_ino` of the `/dev/hidrawN` node
+  (the number may be the same, the inode not): writes once per
+  connection, with short retries if the device is not ready yet.
+- Optional status check via HID++ 2.0 feature `40A2` (0 = function,
+  1 = media) and a recheck every **30 s** while the keyboard is present, to
+  catch a reset without the node disappearing. If the read does not respond
+  (e.g. Unifying receiver), the write is considered successful if the kernel
+  accepted it.
+- Detects changes to `k780_fn.conf` (mtime + size) and reapplies without
+  restarting the service; an invalid config is reported and the
+  last valid mode is kept, without stopping the watcher.
+- Recognizes both the K780 via USB Unifying (`Logitech K780`, bus `0003`,
+  product `405b`) and the one via Bluetooth (`Keyboard K780`, bus `0005`,
   product `b33b`).
 
-Installazione (utente, richiede il bus `systemd --user`):
+Installation (user-level, requires the `systemd --user` bus):
 
 ```bash
-./install.sh          # oneshot al boot (se non già installato)
-./install-watch.sh    # watcher permanente k780-fn-watch.service
+./install.sh          # oneshot at boot (if not already installed)
+./install-watch.sh    # permanent watcher k780-fn-watch.service
 systemctl --user status k780-fn-watch.service --no-pager
 journalctl --user -u k780-fn-watch.service -f
 ```
 
-Disattivazione: `systemctl --user disable --now k780-fn-watch.service`.
-Test: `python3 -m unittest discover -s tests -q` (nessun dispositivo reale:
-sysfs, orologio, scrittura e lettura sono iniettati nei test).
-Vedi anche la documentazione del progetto e le pagine sugli host su cui gira lo script.
+Disabling: `systemctl --user disable --now k780-fn-watch.service`.
+Tests: `python3 -m unittest discover -s tests -q` (no real device:
+sysfs, clock, writes and reads are injected in the tests).
+See also the project documentation and the pages on the hosts where the script runs.
