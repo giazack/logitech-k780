@@ -1,7 +1,9 @@
 #!/usr/bin/env bash
 #
 # Installa lo script k780_fn.py e il servizio systemd utente che lo esegue
-# automaticamente al login (modalità "function" di default).
+# automaticamente al login. La modalità applicata è quella letta dal file di
+# configurazione k780_fn.conf (default: "function", l'unità non passa più
+# nessun argomento in modo esplicito).
 #
 # Uso: ./install.sh
 set -euo pipefail
@@ -85,7 +87,16 @@ trap - EXIT
 # 5. Abilita e avvia il servizio.
 systemctl --user daemon-reload
 systemctl --user enable "$SERVICE_NAME"
-systemctl --user start "$SERVICE_NAME"
+# restart (non start): su un'unità Type=oneshot già attiva, "start" è un no-op
+# che non riesegue ExecStart; "restart" forza la riesecuzione, così re-eseguire
+# ./install.sh applica subito la scelta di k780_fn.conf.
+# Se l'avvio fallisce (es. k780_fn.conf non valido: lo script esce 2), mostra
+# dove guardare invece di interrompere in silenzio con set -e.
+systemctl --user restart "$SERVICE_NAME" || {
+  echo "ERRORE: avvio di $SERVICE_NAME fallito. Dettagli:" >&2
+  echo "  journalctl --user -u $SERVICE_NAME -b --no-pager" >&2
+  exit 1
+}
 
 echo
 echo "== Stato del servizio =="
@@ -93,8 +104,33 @@ systemctl --user status "$SERVICE_NAME" --no-pager || true
 
 echo
 echo "== Verifica dei tasti =="
-echo "Premi F1: dovrebbe emettere il normale F1 (non la funzione speciale)."
-echo "Premi Fn+F1: dovrebbe emettere la funzione speciale."
+# Modalità attesa: delegata al parser di k780_fn.py (load_config_mode), che è
+# la fonte di verità: nessuna duplicazione di logica tra installer e script.
+# Config assente -> default "function". Una config non valida fa uscire lo
+# script con exit 2 e "restart" qui sopra fallisce (il blocco non è raggiunto);
+# il fallback è una difesa teorica.
+config_mode="$(python3 - "$SCRIPT_DIR/k780_fn.py" <<'PY'
+import importlib.util
+import sys
+
+spec = importlib.util.spec_from_file_location("k780_fn", sys.argv[1])
+m = importlib.util.module_from_spec(spec)
+spec.loader.exec_module(m)
+print(m.load_config_mode() or "function")
+PY
+)" || config_mode="function"
+if [[ -f "$SCRIPT_DIR/k780_fn.conf" ]]; then
+    echo "Modalità applicata (da k780_fn.conf): $config_mode."
+else
+    echo "Nessun file k780_fn.conf: si applica il default 'function'."
+fi
+if [[ "$config_mode" == "media" ]]; then
+    echo "Premi F1: emette la funzione speciale."
+    echo "Premi Fn+F1: emette il normale F1."
+else
+    echo "Premi F1: emette il normale F1 (senza premere Fn)."
+    echo "Premi Fn+F1: emette la funzione speciale."
+fi
 echo
 echo "Per disattivare l'avvio automatico al login:"
 echo "  systemctl --user disable $SERVICE_NAME"

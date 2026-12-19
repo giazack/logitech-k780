@@ -345,16 +345,24 @@ class TestMain(unittest.TestCase):
         self.assertIn("richiede un percorso", err.getvalue())
 
     def test_device_equals_form(self):
-        mode, device, short = k780_fn.parse_args(["--device=/dev/hidraw3"])
-        self.assertEqual(mode, "function")
-        self.assertEqual(device, "/dev/hidraw3")
-        self.assertFalse(short)
+        parsed = k780_fn.parse_args(["--device=/dev/hidraw3"])
+        self.assertEqual(parsed.mode, "function")
+        self.assertEqual(parsed.device, "/dev/hidraw3")
+        self.assertFalse(parsed.short)
+        self.assertFalse(parsed.mode_given)
 
     def test_short_report_flag(self):
-        mode, device, short = k780_fn.parse_args(["--short-report"])
-        self.assertEqual(mode, "function")
-        self.assertIsNone(device)
-        self.assertTrue(short)
+        parsed = k780_fn.parse_args(["--short-report"])
+        self.assertEqual(parsed.mode, "function")
+        self.assertIsNone(parsed.device)
+        self.assertTrue(parsed.short)
+
+    def test_mode_given_flag(self):
+        # Una modalità esplicita su CLI deve essere segnalata: in quel caso
+        # main() non deve leggere il file di configurazione.
+        parsed = k780_fn.parse_args(["media"])
+        self.assertEqual(parsed.mode, "media")
+        self.assertTrue(parsed.mode_given)
 
     def test_duplicate_device_rejected(self):
         err = io.StringIO()
@@ -388,7 +396,8 @@ class TestMain(unittest.TestCase):
 
     def test_short_report_via_main(self):
         out = io.StringIO()
-        with patch.object(k780_fn, "write_report") as mock_write, \
+        with patch.object(k780_fn, "load_config_mode", return_value=None), \
+             patch.object(k780_fn, "write_report") as mock_write, \
              patch.object(sys, "stdout", out):
             self.assertEqual(k780_fn.main(["--device", "/dev/hidraw3", "--short-report"]), 0)
             mock_write.assert_called_once_with(
@@ -398,7 +407,8 @@ class TestMain(unittest.TestCase):
 
     def test_write_error_returns_one(self):
         err = io.StringIO()
-        with patch.object(k780_fn, "write_report", side_effect=k780_fn.DeviceWriteError("bo")), \
+        with patch.object(k780_fn, "load_config_mode", return_value=None), \
+             patch.object(k780_fn, "write_report", side_effect=k780_fn.DeviceWriteError("bo")), \
              patch.object(sys, "stderr", err):
             self.assertEqual(k780_fn.main(["--device", "/dev/hidraw3"]), 1)
         self.assertIn("ERRORE: bo", err.getvalue())
@@ -407,15 +417,17 @@ class TestMain(unittest.TestCase):
         # Ramo difensivo: se build_payload sollevasse UsageError, main
         # deve gestirlo (exit 2) invece di propagare il traceback.
         err = io.StringIO()
-        with patch.object(k780_fn, "build_payload",
-                          side_effect=k780_fn.UsageError("modalità sconosciuta")), \
+        with patch.object(k780_fn, "load_config_mode", return_value=None), \
+             patch.object(k780_fn, "build_payload",
+                           side_effect=k780_fn.UsageError("modalità sconosciuta")), \
              patch.object(sys, "stderr", err):
             self.assertEqual(k780_fn.main(["--device", "/dev/hidraw3"]), 2)
         self.assertIn("ERRORE: modalità sconosciuta", err.getvalue())
 
     def test_no_device_returns_one(self):
         err = io.StringIO()
-        with patch.object(k780_fn, "wait_for_devices", return_value=[]), \
+        with patch.object(k780_fn, "load_config_mode", return_value=None), \
+             patch.object(k780_fn, "wait_for_devices", return_value=[]), \
              patch.object(sys, "stderr", err):
             self.assertEqual(k780_fn.main([]), 1)
         self.assertIn("tastiera Logitech K780 non trovata", err.getvalue())
@@ -430,13 +442,283 @@ class TestMain(unittest.TestCase):
 
     def test_only_first_device_written(self):
         err = io.StringIO()
-        with patch.object(k780_fn, "wait_for_devices", return_value=["/dev/hidraw3", "/dev/hidraw4"]), \
+        out = io.StringIO()
+        with patch.object(k780_fn, "load_config_mode", return_value=None), \
+             patch.object(k780_fn, "wait_for_devices", return_value=["/dev/hidraw3", "/dev/hidraw4"]), \
              patch.object(k780_fn, "write_report") as mock_write, \
-             patch.object(sys, "stderr", err):
+             patch.object(sys, "stderr", err), \
+             patch.object(sys, "stdout", out):
             self.assertEqual(k780_fn.main([]), 0)
             mock_write.assert_called_once_with("/dev/hidraw3", k780_fn.build_payload("function"))
             self.assertIn("ATTENZIONE", err.getvalue())
             self.assertIn("/dev/hidraw3", err.getvalue())
+            self.assertIn("Fatto", out.getvalue())
+
+
+class TestConfigParsing(unittest.TestCase):
+    """Test di load_config_mode()/_parse_config_line() su file finto in tmpdir."""
+
+    def setUp(self):
+        self.tmp = tempfile.mkdtemp()
+
+    def tearDown(self):
+        shutil.rmtree(self.tmp)
+
+    def _write(self, content: str) -> str:
+        path = os.path.join(self.tmp, "k780_fn.conf")
+        with open(path, "w", encoding="utf-8") as fh:
+            fh.write(content)
+        return path
+
+    def test_missing_file_returns_none(self):
+        # File di configurazione assente -> None (main usa il default).
+        path = os.path.join(self.tmp, "niente.conf")
+        self.assertIsNone(k780_fn.load_config_mode(path))
+
+    def test_valid_mode_line(self):
+        self.assertEqual(k780_fn.load_config_mode(self._write("mode = function\n")), "function")
+        self.assertEqual(k780_fn.load_config_mode(self._write("mode = media\n")), "media")
+
+    def test_no_spaces_and_case_insensitive(self):
+        self.assertEqual(k780_fn.load_config_mode(self._write("mode=function\n")), "function")
+        self.assertEqual(k780_fn.load_config_mode(self._write("MODE = Media\n")), "media")
+
+    def test_bare_value_shorthand(self):
+        # Una riga senza '=' è trattata come shorthand del valore.
+        self.assertEqual(k780_fn.load_config_mode(self._write("media\n")), "media")
+
+    def test_inline_comment_ignored(self):
+        self.assertEqual(
+            k780_fn.load_config_mode(self._write("mode = function # consigliato\n")),
+            "function",
+        )
+
+    def test_comment_only_file_raises(self):
+        with self.assertRaises(k780_fn.ConfigError) as ctx:
+            k780_fn.load_config_mode(self._write("# solo commenti\n"))
+        self.assertIn("nessuna riga 'mode' valida", str(ctx.exception))
+
+    def test_empty_file_raises(self):
+        with self.assertRaises(k780_fn.ConfigError):
+            k780_fn.load_config_mode(self._write(""))
+
+    def test_last_mode_line_wins(self):
+        self.assertEqual(
+            k780_fn.load_config_mode(self._write("mode = function\nmode = media\n")),
+            "media",
+        )
+
+    def test_invalid_value_raises(self):
+        with self.assertRaises(k780_fn.ConfigError) as ctx:
+            k780_fn.load_config_mode(self._write("mode = banana\n"))
+        self.assertIn("banana", str(ctx.exception))
+
+    def test_bare_invalid_value_raises(self):
+        with self.assertRaises(k780_fn.ConfigError):
+            k780_fn.load_config_mode(self._write("banana\n"))
+
+    def test_unknown_key_ignored_but_no_mode_raises(self):
+        # Chiavi sconosciute ignorate: ma se non c'è nessuna riga 'mode'
+        # valida il file è comunque da considerare non valido.
+        with self.assertRaises(k780_fn.ConfigError):
+            k780_fn.load_config_mode(self._write("other = function\n"))
+
+    def test_unknown_key_with_valid_mode_line(self):
+        self.assertEqual(
+            k780_fn.load_config_mode(self._write("other = function\nmode = media\n")),
+            "media",
+        )
+
+    def test_unknown_key_with_invalid_value_ignored(self):
+        # Righe con chiave sconosciuta: ignorate anche se il valore non
+        # sarebbe valido; la prima riga 'mode' valida vince.
+        self.assertEqual(
+            k780_fn.load_config_mode(self._write("other = banana\nmode = media\n")),
+            "media",
+        )
+
+    def test_bare_value_with_inline_comment(self):
+        self.assertEqual(
+            k780_fn.load_config_mode(self._write("media # commento\n")),
+            "media",
+        )
+
+    def test_directory_path_raises_config_error(self):
+        with self.assertRaises(k780_fn.ConfigError):
+            k780_fn.load_config_mode(self.tmp)
+
+    def test_bom_and_crlf(self):
+        # utf-8-sig gestisce il BOM; splitlines gestisce CRLF.
+        content = "\ufeffmode = media\r\nmode = function\r\n"
+        self.assertEqual(k780_fn.load_config_mode(self._write(content)), "function")
+
+    def test_default_path_uses_script_dir_realpath(self):
+        # load_config_mode() senza path cerca k780_fn.conf accanto al file
+        # reale dello script (realpath): con uno script invocato tramite
+        # symlink, il config della directory reale vince su quello adiacente
+        # al link.
+        real_dir = os.path.join(self.tmp, "real")
+        os.makedirs(real_dir)
+        real_script = os.path.join(real_dir, "k780_fn.py")
+        with open(real_script, "w", encoding="utf-8") as fh:
+            fh.write("# finto script principale\n")
+        link_dir = os.path.join(self.tmp, "link")
+        os.makedirs(link_dir)
+        link_script = os.path.join(link_dir, "k780_fn.py")
+        os.symlink(real_script, link_script)
+        with open(os.path.join(link_dir, "k780_fn.conf"), "w", encoding="utf-8") as fh:
+            fh.write("mode = function\n")
+        with open(os.path.join(real_dir, "k780_fn.conf"), "w", encoding="utf-8") as fh:
+            fh.write("mode = media\n")
+        with patch.object(k780_fn, "__file__", link_script):
+            self.assertEqual(k780_fn.load_config_mode(), "media")
+
+
+class TestMainConfig(unittest.TestCase):
+    """Precedenza tra argomenti CLI, k780_fn.conf e default in main()."""
+
+    def test_config_used_when_no_cli_mode(self):
+        out = io.StringIO()
+        with patch.object(k780_fn, "load_config_mode", return_value="media"), \
+             patch.object(k780_fn, "write_report") as mock_write, \
+             patch.object(sys, "stdout", out):
+            self.assertEqual(k780_fn.main(["--device", "/dev/hidraw3"]), 0)
+            mock_write.assert_called_once_with(
+                "/dev/hidraw3", k780_fn.build_payload("media")
+            )
+        self.assertIn("k780_fn.conf", out.getvalue())
+
+    def test_cli_mode_wins_over_config(self):
+        # Con una modalità esplicita su CLI il config non deve essere letto.
+        out = io.StringIO()
+        with patch.object(k780_fn, "load_config_mode") as mock_load, \
+             patch.object(k780_fn, "write_report") as mock_write, \
+             patch.object(sys, "stdout", out):
+            self.assertEqual(k780_fn.main(["--device", "/dev/hidraw3", "function"]), 0)
+            mock_write.assert_called_once_with(
+                "/dev/hidraw3", k780_fn.build_payload("function")
+            )
+            mock_load.assert_not_called()
+
+    def test_invalid_config_returns_two(self):
+        err = io.StringIO()
+        with patch.object(
+            k780_fn,
+            "load_config_mode",
+            side_effect=k780_fn.ConfigError("riga non valida nel config"),
+        ), patch.object(sys, "stderr", err):
+            self.assertEqual(k780_fn.main(["--device", "/dev/hidraw3"]), 2)
+        self.assertIn("riga non valida nel config", err.getvalue())
+
+    def test_no_config_uses_default_function(self):
+        out = io.StringIO()
+        with patch.object(k780_fn, "load_config_mode", return_value=None), \
+             patch.object(k780_fn, "write_report") as mock_write, \
+             patch.object(sys, "stdout", out):
+            self.assertEqual(k780_fn.main(["--device", "/dev/hidraw3"]), 0)
+            mock_write.assert_called_once_with(
+                "/dev/hidraw3", k780_fn.build_payload("function")
+            )
+        self.assertNotIn("k780_fn.conf", out.getvalue())
+
+    def test_cli_mode_ignores_invalid_config(self):
+        # Anche se il config fosse non valido, una modalità esplicita su CLI
+        # non deve essere bloccata (il config non viene nemmeno letto).
+        out = io.StringIO()
+        with patch.object(
+            k780_fn, "load_config_mode",
+            side_effect=k780_fn.ConfigError("config non valida"),
+        ), patch.object(k780_fn, "write_report") as mock_write, \
+           patch.object(sys, "stdout", out):
+            self.assertEqual(k780_fn.main(["--device", "/dev/hidraw3", "function"]), 0)
+            mock_write.assert_called_once_with(
+                "/dev/hidraw3", k780_fn.build_payload("function")
+            )
+
+
+class TestInstallConfigResolution(unittest.TestCase):
+    """Verifica il blocco python di install.sh: la modalità attesa è delegata
+    a k780_fn.load_config_mode() (fonte di verità), non duplicata in awk."""
+
+    _ROOT = os.path.dirname(os.path.dirname(os.path.abspath(__file__)))
+    _INSTALL_SH = os.path.join(_ROOT, "install.sh")
+
+    def setUp(self):
+        self.tmp = tempfile.mkdtemp()
+        # Copia lo script principale per farlo risolvere il config in tmpdir.
+        shutil.copy(os.path.join(self._ROOT, "k780_fn.py"), self.tmp)
+        self.script = os.path.join(self.tmp, "k780_fn.py")
+
+    def tearDown(self):
+        shutil.rmtree(self.tmp)
+
+    def _extract_python_block(self) -> str:
+        """Estrae il corpo del blocco `python3 - ... <<'PY' ... PY` di install.sh."""
+        with open(self._INSTALL_SH, encoding="utf-8") as fh:
+            lines = fh.read().splitlines()
+        start = None
+        for i, line in enumerate(lines):
+            if "<<'PY'" in line:
+                start = i
+                break
+        self.assertIsNotNone(start, "install.sh: atteso un blocco python <<'PY'")
+        end = None
+        for j in range(start + 1, len(lines)):
+            if lines[j] == "PY":
+                end = j
+                break
+        self.assertIsNotNone(end, "install.sh: blocco python non chiuso (PY)")
+        return "\n".join(lines[start + 1:end])
+
+    def _resolve(self, config_content: str | None) -> tuple[int, str]:
+        """Esegue il blocco python estratto su una copia dello script in
+        tmpdir (con k780_fn.conf a scelta). Ritorna (returncode, stdout)."""
+        conf = os.path.join(self.tmp, "k780_fn.conf")
+        if config_content is not None:
+            with open(conf, "w", encoding="utf-8") as fh:
+                fh.write(config_content)
+        elif os.path.exists(conf):
+            os.remove(conf)
+        result = subprocess.run(
+            ["python3", "-c", self._extract_python_block(), self.script],
+            capture_output=True, text=True,
+        )
+        return result.returncode, result.stdout
+
+    def test_valid_config_resolves(self):
+        rc, out = self._resolve("mode = function\n")
+        self.assertEqual(rc, 0)
+        self.assertEqual(out.strip(), "function")
+        rc, out = self._resolve("mode = media\n")
+        self.assertEqual(rc, 0)
+        self.assertEqual(out.strip(), "media")
+
+    def test_case_insensitive_and_shorthand(self):
+        rc, out = self._resolve("MODE = MEDIA\n")
+        self.assertEqual(rc, 0)
+        self.assertEqual(out.strip(), "media")
+        rc, out = self._resolve("media # commento\n")
+        self.assertEqual(rc, 0)
+        self.assertEqual(out.strip(), "media")
+
+    def test_missing_config_uses_default(self):
+        rc, out = self._resolve(None)
+        self.assertEqual(rc, 0)
+        self.assertEqual(out.strip(), "function")
+
+    def test_invalid_config_fails_nonzero(self):
+        # In install.sh il fallback è dietro "||": qui verifichiamo il
+        # comportamento reale del blocco (config non valida -> uscita con
+        # errore; install.sh si ferma prima del blocco di verifica).
+        rc, _ = self._resolve("mode = banana\n")
+        self.assertNotEqual(rc, 0)
+        rc, _ = self._resolve("# solo commenti\n")
+        self.assertNotEqual(rc, 0)
+
+    def test_bom_crlf_last_wins(self):
+        rc, out = self._resolve("\ufeffmode = function\r\nmode = media\r\n")
+        self.assertEqual(rc, 0)
+        self.assertEqual(out.strip(), "media")
 
 
 class TestUnitGeneration(unittest.TestCase):
@@ -510,8 +792,9 @@ class TestUnitGeneration(unittest.TestCase):
         self.assertNotIn("@README_DIR@", generated)
         # In ExecStart= il % letterale è raddoppiato (specifier systemd);
         # sed consuma i backslash di fuga, quindi & | restano letterali.
+        # L'unità non passa più la modalità: la legge k780_fn.conf.
         self.assertIn(
-            f'ExecStart=/usr/bin/python3 "{script_dir.replace("%", "%%")}/k780_fn.py" function',
+            f'ExecStart=/usr/bin/python3 "{script_dir.replace("%", "%%")}/k780_fn.py"',
             generated,
         )
         # Documentation= è un URI: %%25/%20 preposti all'espansione systemd.
@@ -524,7 +807,7 @@ class TestUnitGeneration(unittest.TestCase):
         # systemd (quoting) lo legge correttamente.
         script_dir = r"/home/test\dir"
         generated = self._generate(script_dir)
-        expected_exec = f'ExecStart=/usr/bin/python3 "{script_dir}/k780_fn.py" function'
+        expected_exec = f'ExecStart=/usr/bin/python3 "{script_dir}/k780_fn.py"'
         self.assertIn(expected_exec, generated)
         # Anche il Documentation= (URI file:) preserva il backslash.
         self.assertIn(f"Documentation=file:{script_dir}/README.md", generated)
@@ -536,7 +819,7 @@ class TestUnitGeneration(unittest.TestCase):
         script_dir = "/home/test$dir"
         generated = self._generate(script_dir)
         self.assertIn(
-            f'ExecStart=/usr/bin/python3 "{script_dir.replace("$", "$$")}/k780_fn.py" function',
+            f'ExecStart=/usr/bin/python3 "{script_dir.replace("$", "$$")}/k780_fn.py"',
             generated,
         )
 
@@ -547,9 +830,21 @@ class TestUnitGeneration(unittest.TestCase):
         script_dir = '/home/a"b'
         generated = self._generate(script_dir)
         self.assertIn(
-            f'ExecStart=/usr/bin/python3 "{script_dir.replace(chr(34), chr(92) + chr(34))}/k780_fn.py" function',
+            f'ExecStart=/usr/bin/python3 "{script_dir.replace(chr(34), chr(92) + chr(34))}/k780_fn.py"',
             generated,
         )
+
+    def test_template_execstart_has_no_mode_argument(self):
+        # Il template deve restare config-driven: ExecStart senza modalità
+        # esplicita, così il servizio al login legge k780_fn.conf.
+        with open(self._TEMPLATE, encoding="utf-8") as fh:
+            content = fh.read()
+        exec_lines = [line for line in content.splitlines() if line.startswith("ExecStart=")]
+        self.assertEqual(len(exec_lines), 1)
+        line = exec_lines[0]
+        self.assertFalse(line.rstrip().endswith(" function"))
+        self.assertFalse(line.rstrip().endswith(" media"))
+        self.assertIn("k780_fn.py", line)
 
     @unittest.skipUnless(
         shutil.which("systemd-analyze"), "systemd-analyze non disponibile"

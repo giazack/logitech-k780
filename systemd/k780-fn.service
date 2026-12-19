@@ -1,10 +1,11 @@
 [Unit]
-Description=Logitech K780 - imposta i tasti F1-F12 come tasti funzione
+Description=Logitech K780 - applica la modalità Fn dei tasti F1-F12 (k780_fn.conf)
 Documentation=file:@README_DIR@/README.md
 
 [Service]
 Type=oneshot
-ExecStart=/usr/bin/python3 "@SCRIPT_DIR@/k780_fn.py" function
+# Senza argomento lo script legge la modalità da k780_fn.conf (default: function).
+ExecStart=/usr/bin/python3 "@SCRIPT_DIR@/k780_fn.py"
 TimeoutStartSec=15
 
 [Install]

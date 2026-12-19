@@ -12,8 +12,13 @@ userebbero per invertere la modalità Fn:
 Il valore è memorizzato nella memoria della tastiera: sopravvive al riavvio del
 sistema, ma può azzerarsi se la tastiera viene spenta o disconnessa.
 
+Senza argomento la modalità viene letta dal file di configurazione
+k780_fn.conf (se presente, nella stessa directory dello script); altrimenti
+si usa la modalità predefinita "function". Ordine di precedenza:
+argomento esplicito su CLI > k780_fn.conf > "function".
+
 Uso:
-    k780_fn.py                 imposta la modalità "function" (default)
+    k780_fn.py                 applica k780_fn.conf (o "function" se non c'è)
     k780_fn.py media           ripristina la modalità di fabbrica
     k780_fn.py --device /dev/hidraw3   forza il dispositivo (con validazione)
     k780_fn.py --short-report  usa il report corto di riserva (diagnostica)
@@ -29,6 +34,7 @@ import re
 import stat
 import sys
 import time
+from typing import NamedTuple
 
 # ---------------------------------------------------------------------------
 # Payload HID (report lunghi da 20 byte, confermati empiricamente).
@@ -51,6 +57,10 @@ USB_BUS = 0x0003
 VENDOR_ID = 0x046D
 PRODUCT_ID = 0x405B
 
+# File di configurazione: nella stessa directory dello script. Contiene la
+# scelta persistente tra le due modalità (vedi load_config_mode()).
+CONFIG_FILENAME = "k780_fn.conf"
+
 # Retry al login: la tastiera potrebbe non essere pronta subito.
 DEFAULT_TIMEOUT = 5.0
 DEFAULT_INTERVAL = 0.25
@@ -65,6 +75,10 @@ class K780Error(Exception):
 
 class UsageError(K780Error):
     """Argomenti non validi (exit code 2)."""
+
+
+class ConfigError(UsageError):
+    """File di configurazione non valido (exit code 2)."""
 
 
 class DeviceNotFoundError(K780Error):
@@ -92,6 +106,78 @@ def build_payload(mode: str, *, short: bool = False) -> bytes:
         return prefix + bytes(SHORT_LEN - len(prefix))
     prefix = LONG_PREFIX_FUNCTION if mode == "function" else LONG_PREFIX_MEDIA
     return prefix + bytes(LONG_LEN - len(prefix))
+
+
+# ---------------------------------------------------------------------------
+# File di configurazione (k780_fn.conf)
+# ---------------------------------------------------------------------------
+def _parse_config_line(line: str, path: str) -> str | None:
+    """Interpreta una riga del file di configurazione (vedi load_config_mode).
+
+    Restituisce la modalità ('function' o 'media') o None se la riga è vuota,
+    commento o con una chiave sconosciuta. Solleva ConfigError se la riga
+    contiene un valore non valido.
+
+    Regole (documentate nel README e nel file stesso):
+      * righe vuote o che iniziano con '#': ignorate;
+      * 'mode = <valore>' (chiave e valore case-insensitive);
+      * una riga senza '=' è trattata come shorthand del valore;
+      * un '#' introduce un commento anche a fine riga;
+      * chiavi sconosciute ignorate (il formato è estensibile).
+    """
+    stripped = line.strip()
+    if not stripped or stripped.startswith("#"):
+        return None
+    if "=" in stripped:
+        key, _, value = stripped.partition("=")
+        if key.strip().lower() != "mode":
+            return None  # chiave sconosciuta: ignorata
+    else:
+        value = stripped
+    value = value.split("#", 1)[0].strip().lower()
+    if value not in ("function", "media"):
+        raise ConfigError(
+            f"{path}: riga non valida {line.strip()!r}: "
+            "atteso 'mode = function' o 'mode = media'"
+        )
+    return value
+
+
+def load_config_mode(config_path: str | None = None) -> str | None:
+    """Legge il file di configurazione e restituisce la modalità scelta.
+
+    Restituisce None se il file non esiste: in quel caso main() usa il default
+    "function". Solleva ConfigError se il contenuto non è valido.
+
+    Il percorso predefinito è k780_fn.conf, nella stessa directory dello
+    script; il parametro config_path serve per i test.
+    """
+    if config_path is None:
+        # realpath (non abspath): se lo script è invocato tramite symlink,
+        # il config va cercato accanto al file reale, non al link.
+        config_path = os.path.join(
+            os.path.dirname(os.path.realpath(__file__)), CONFIG_FILENAME
+        )
+    try:
+        with open(config_path, "r", encoding="utf-8-sig", errors="replace") as fh:
+            content = fh.read()
+    except FileNotFoundError:
+        return None
+    except OSError as exc:
+        raise ConfigError(
+            f"impossibile leggere {config_path}: {exc.strerror or exc}"
+        )
+    mode: str | None = None
+    for line in content.splitlines():
+        parsed_line = _parse_config_line(line, config_path)
+        if parsed_line is not None:
+            mode = parsed_line  # l'ultima riga valida vince
+    if mode is None:
+        raise ConfigError(
+            f"{config_path}: nessuna riga 'mode' valida "
+            "(atteso 'mode = function' o 'mode = media')"
+        )
+    return mode
 
 
 # ---------------------------------------------------------------------------
@@ -238,8 +324,12 @@ def write_report(device: str, payload: bytes) -> None:
 # ---------------------------------------------------------------------------
 HELP_TEXT = """Uso: k780_fn.py [function|media] [--device /dev/hidrawN] [--short-report]
 
-Senza argomenti imposta la modalità "function" (F1-F12 come tasti funzione).
-"media" ripristina il comportamento di fabbrica (funzioni media di default).
+Senza argomento la modalità viene letta dal file k780_fn.conf (se presente,
+nella stessa directory dello script); altrimenti si imposta la modalità
+"function" (predefinita). Precedenza: argomento CLI > k780_fn.conf > default.
+
+"function" -> F1-F12 emettono i tasti funzione (senza premere Fn).
+"media"    -> comportamento di fabbrica (funzioni media di default).
 
 Opzioni:
   --device PATH   forza il dispositivo /dev/hidrawN (con validazione)
@@ -248,11 +338,21 @@ Opzioni:
 """
 
 
-def parse_args(argv: list[str]) -> tuple[str, str | None, bool] | None:
+class ParsedArgs(NamedTuple):
+    """Argomenti interpretati. mode_given indica se la modalità è stata
+    passata esplicitamente su CLI (e quindi non va letta dal config)."""
+
+    mode: str
+    device: str | None
+    short: bool
+    mode_given: bool
+
+
+def parse_args(argv: list[str]) -> ParsedArgs | None:
     """Interpreta gli argomenti.
 
-    Ritorna (mode, device, short). Lancia UsageError su uso errato.
-    Ritorna None se è stato richiesto l'help (già stampato).
+    Ritorna ParsedArgs(mode, device, short, mode_given). Lancia UsageError su
+    uso errato. Ritorna None se è stato richiesto l'help (già stampato).
     """
     mode = "function"
     device: str | None = None
@@ -305,7 +405,7 @@ def parse_args(argv: list[str]) -> tuple[str, str | None, bool] | None:
 
         i += 1
 
-    return mode, device, short
+    return ParsedArgs(mode=mode, device=device, short=short, mode_given=mode_seen)
 
 
 def main(argv: list[str] | None = None) -> int:
@@ -319,8 +419,17 @@ def main(argv: list[str] | None = None) -> int:
     if parsed is None:  # help richiesto
         return 0
 
-    mode, device, short = parsed
+    mode, device, short = parsed.mode, parsed.device, parsed.short
+    # Suffisso del messaggio di successo: indica da dove viene la modalità.
+    source = ""
     try:
+        if not parsed.mode_given:
+            # Nessuna modalità su CLI: la scelta viene dal file di configurazione
+            # (se presente), altrimenti resta il default "function".
+            config_mode = load_config_mode()
+            if config_mode is not None:
+                mode = config_mode
+                source = f" (modalità letta da {CONFIG_FILENAME})"
         # Difensivo: se in futuro una modalità non valida arrivasse qui,
         # build_payload solleva UsageError (exit 2) invece di un traceback.
         payload = build_payload(mode, short=short)
@@ -363,7 +472,7 @@ def main(argv: list[str] | None = None) -> int:
     if not ok:
         return 1
 
-    print(f"Fatto: la K780 ora usa {label} come valore di default.")
+    print(f"Fatto: la K780 ora usa {label} come valore di default{source}.")
     return 0
 
 
