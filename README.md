@@ -17,7 +17,7 @@ nella stessa directory dello script: vedi la sezione dedicata più avanti.
 Il progetto invia direttamente al dispositivo HID il report che Solaar /
 Logitech Options userebbero per invertire la modalità Fn. **Non serve
 installare Solaar** né alcun software di Logitech: solo Python 3 (libreria
-standard) e un ricevitore Unifying USB.
+standard) e la tastiera collegata (ricevitore Unifying USB o Bluetooth).
 
 > ⚠️ L'operazione è **idempotente** e non tocca altri dispositivi. Il valore è
 > memorizzato nella memoria della tastiera, quindi sopravvive al riavvio del
@@ -28,8 +28,9 @@ standard) e un ricevitore Unifying USB.
 
 1. lo script legge la modalità scelta da `k780_fn.conf` (o dal comando su CLI,
    o il default `function` se il file non esiste);
-2. cerca la K780 in `/sys/class/hidraw/*/device/uevent` (`HID_NAME` + `HID_ID`,
-   bus USB `0003`, product `405b`);
+2. cerca la K780 in `/sys/class/hidraw/*/device/uevent` (`HID_NAME` + `HID_ID`:
+   ricevitore Unifying `Logitech K780` / bus `0003` / product `405b`, oppure
+   Bluetooth diretto `Keyboard K780` / bus `0005` / product `b33b`);
 3. apre `/dev/hidrawN` con `O_NOFOLLOW` e ci scrive il report HID++ di 20 byte
    (comando "Fn inversion" già usato da Solaar/Logitech Options);
 4. la tastiera memorizza la scelta nelle proprie NVRAM: sopravvive al riavvio
@@ -56,9 +57,10 @@ logitechk780/
 - **Linux** (la discovery dipende da `/sys/class/hidraw`, il servizio è
   systemd e l'apertura dei device usa `O_NOFOLLOW`)
 - Python 3.7+
-- Tastiera K780 accesa e collegata al ricevitore Unifying USB
-- Permesso di scrittura su `/dev/hidraw*` della K780 (sul tuo sistema l'utente
-  `gianni` lo ha già via ACL; in caso contrario basta una regola udev o `sudo`)
+- Tastiera K780 accesa e collegata al ricevitore Unifying USB oppure via
+  Bluetooth
+- Permesso di scrittura su `/dev/hidraw*` della K780 (su chi esegue lo script
+  l'accesso è già dato via ACL; in caso contrario basta una regola udev o `sudo`)
 
 ---
 
@@ -213,12 +215,10 @@ I test usano un sysfs finto in una directory temporanea: non toccano `/dev`,
 
 ### "tastiera Logitech K780 non trovata"
 
-- Assicurati che la K780 sia **accesa** e che il ricevitore Unifying sia
-  collegato. La discovery legge `/sys/class/hidraw/hidraw*/device/uevent` e
-  cerca `HID_NAME=Logitech K780` + `HID_ID=...0000405B`.
-- **Attenzione:** lo script supporta solo il collegamento via **ricevitore
-  Unifying USB** (bus `0003`). Se la K780 è accoppiata direttamente via
-  Bluetooth (bus `0005`) non viene rilevata.
+- Assicurati che la K780 sia **accesa** e collegata (ricevitore Unifying o
+  Bluetooth). La discovery legge `/sys/class/hidraw/hidraw*/device/uevent` e
+  cerca `HID_NAME=Logitech K780` + `HID_ID=...0000405B` (Unifying USB) oppure
+  `HID_NAME=Keyboard K780` + `HID_ID=...0000B33B` (Bluetooth).
 - Verifica con `ls -l /dev/hidraw*` e `for h in /sys/class/hidraw/hidraw*; do
   grep HID_NAME $h/device/uevent; done`.
 
@@ -296,3 +296,43 @@ andrejcremoznik, issue Solaar #437). Il report corto da 7 byte
 > Le informazioni qui raccolte provengono da reverse engineering della
 > community; Logitech non supporta ufficialmente questa modifica su Linux.
 > Usi a tuo rischio, ma il comando è idempotente e non danneggia la tastiera.
+
+---
+
+## Watcher: riapplica la modalità quando la K780 si riconnette
+
+`k780_fn.service` è un `oneshot`: al boot applica `k780_fn.conf`, ma la K780 si
+resetta al default di fabbrica (**media**, tasti funzione con Fn) a ogni
+accensione/riconnessione. `k780_watch.py` resta in memoria e ripristina la
+modalità configurata appena il dispositivo HID ricompare.
+
+- Scansione di `/sys/class/hidraw/*/device/uevent` ogni **2 s**: nessun traffico
+  HID e nessun log quando la tastiera è assente.
+- Rileva la "nuova" K780 confrontando `st_dev`/`st_ino` del nodo `/dev/hidrawN`
+  (il numero può essere lo stesso, l'inode no): scrive una sola volta per
+  connessione, con retry brevi se il device non è ancora pronto.
+- Verifica opzionale dello stato via HID++ 2.0 feature `40A2` (0 = function,
+  1 = media) e ricontrollo ogni **30 s** mentre la tastiera è presente, per
+  intercettare un reset senza che il nodo sparisca. Se la lettura non risponde
+  (es. ricevitore Unifying), la scrittura è considerata riuscita se il kernel
+  l'ha accettata.
+- Rileva modifiche a `k780_fn.conf` (mtime + dimensione) e riapplica senza
+  riavviare il servizio; un config non valido viene segnalato e si mantiene
+  l'ultima modalità valida, senza interrompere il watcher.
+- Riconosce sia la K780 via Unifying USB (`Logitech K780`, bus `0003`,
+  product `405b`) sia quella via Bluetooth (`Keyboard K780`, bus `0005`,
+  product `b33b`).
+
+Installazione (utente, richiede il bus `systemd --user`):
+
+```bash
+./install.sh          # oneshot al boot (se non già installato)
+./install-watch.sh    # watcher permanente k780-fn-watch.service
+systemctl --user status k780-fn-watch.service --no-pager
+journalctl --user -u k780-fn-watch.service -f
+```
+
+Disattivazione: `systemctl --user disable --now k780-fn-watch.service`.
+Test: `python3 -m unittest discover -s tests -q` (nessun dispositivo reale:
+sysfs, orologio, scrittura e lettura sono iniettati nei test).
+Vedi anche la documentazione del progetto e le pagine sugli host su cui gira lo script.

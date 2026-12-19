@@ -1,0 +1,17 @@
+[Unit]
+Description=Logitech K780 - riapplica la modalità Fn quando si riconnette
+Documentation=file:@README_DIR@/README.md
+After=k780-fn.service
+
+[Service]
+Type=simple
+Environment=PYTHONUNBUFFERED=1
+# La K780 si resetta al default di fabbrica a ogni accensione/riconnessione:
+# il watcher resta in memoria e riapplica la scelta di k780_fn.conf.
+ExecStart=/usr/bin/env python3 "@SCRIPT_DIR@/k780_watch.py"
+Restart=always
+RestartPreventExitStatus=0
+RestartSec=5
+
+[Install]
+WantedBy=default.target

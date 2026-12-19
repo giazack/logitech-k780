@@ -11,6 +11,14 @@ set -euo pipefail
 # readlink -f risolve il percorso reale: se install.sh viene invocato tramite
 # un symlink, dirname del solo BASH_SOURCE[0] darebbe la directory del link.
 SCRIPT_DIR="$(cd "$(dirname "$(readlink -f "${BASH_SOURCE[0]}")")" && pwd)"
+
+# HOME è richiesta per il servizio utente: con set -u un valore non impostato
+# produce un errore bash grezzo, uno vuoto aprirebbe l'installazione sotto /.
+if [[ -z "${HOME:-}" ]]; then
+  echo "ERRORE: variabile HOME non impostata o vuota." >&2
+  exit 1
+fi
+
 SERVICE_DIR="$HOME/.config/systemd/user"
 SERVICE_NAME="k780-fn.service"
 SERVICE_SRC="$SCRIPT_DIR/systemd/$SERVICE_NAME"
@@ -40,13 +48,14 @@ systemctl --user show-environment >/dev/null 2>&1 || {
   exit 1
 }
 
-# 3. Rendi lo script eseguibile (il servizio invoca già python3).
+# 3. Rendi lo script eseguibile (per l'esecuzione manuale ./k780_fn.py; il
+#    servizio lo invoca esplicitamente con /usr/bin/env python3).
 chmod +x "$SCRIPT_DIR/k780_fn.py"
 
 # 4. Genera l'unità con i percorsi reali del progetto (sostituzione di @SCRIPT_DIR@).
 #    Si escapano i metacharatteri sed (& | \) per rendere la sostituzione robusta.
-#    Si scrive su un file temporaneo e si fa mv -f, per non seguire un eventuale
-#    symlink preesistente in ~/.config/systemd/user.
+#    Si scrive su un file temporaneo e si fa mv -T -f, per non seguire un
+#    eventuale symlink preesistente in ~/.config/systemd/user.
 mkdir -p "$SERVICE_DIR"
 if [[ -L "$SERVICE_DST" ]]; then
   echo "ERRORE: $SERVICE_DST è un symlink; rimuovilo e riprova." >&2
@@ -81,7 +90,14 @@ sed -e "s|@SCRIPT_DIR@|$escaped_dir|g" \
     -e "s|@README_DIR@|$escaped_readme_dir|g" \
     "$SERVICE_SRC" > "$tmp_dst"
 chmod 644 "$tmp_dst"
-mv -f "$tmp_dst" "$SERVICE_DST"
+# Ricontrollo subito prima della mv (finestra minima tra preflight e rename):
+# il nodo potrebbe essere cambiato nel frattempo. mv -T impedisce che una
+# directory comparsa nel frattempo "assorba" il temporaneo al suo interno.
+if [[ -L "$SERVICE_DST" || ( -e "$SERVICE_DST" && ! -f "$SERVICE_DST" ) ]]; then
+  echo "ERRORE: $SERVICE_DST è cambiato durante l'installazione; rimuovilo e riprova." >&2
+  exit 1
+fi
+mv -T -f "$tmp_dst" "$SERVICE_DST"
 trap - EXIT
 
 # 5. Abilita e avvia il servizio.

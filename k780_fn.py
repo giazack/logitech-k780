@@ -3,7 +3,7 @@
 Cambia il comportamento dei tasti F1-F12 della tastiera Logitech K780.
 
 Invia direttamente al dispositivo HID il report che Solaar/Logitech Options
-userebbero per invertere la modalità Fn:
+userebbero per invertire la modalità Fn:
 
   * modalità "function" (default) -> F1-F12 emettono i tasti funzione standard;
     Fn+F1-F12 emettono le funzioni speciali (media, luminosità, ecc.).
@@ -52,10 +52,20 @@ SHORT_PREFIX_MEDIA = b"\x10\x02\x0c\x1c\x01"
 SHORT_LEN = 7
 
 # Identificatori della tastiera (del dispositivo HID, non del ricevitore).
+# La K780 si presenta con due identità diverse a seconda del collegamento:
+#   * ricevitore Unifying USB -> nome "Logitech K780", bus 0003, product 405b
+#   * Bluetooth diretto      -> nome "Keyboard K780", bus 0005, product b33b
 K780_NAME = "Logitech K780"
+BT_NAME = "Keyboard K780"
 USB_BUS = 0x0003
+BT_BUS = 0x0005
 VENDOR_ID = 0x046D
 PRODUCT_ID = 0x405B
+BT_PRODUCT_ID = 0xB33B
+K780_IDENTITIES = {
+    (USB_BUS, VENDOR_ID, PRODUCT_ID): K780_NAME,
+    (BT_BUS, VENDOR_ID, BT_PRODUCT_ID): BT_NAME,
+}
 
 # File di configurazione: nella stessa directory dello script. Contiene la
 # scelta persistente tra le due modalità (vedi load_config_mode()).
@@ -120,21 +130,25 @@ def _parse_config_line(line: str, path: str) -> str | None:
 
     Regole (documentate nel README e nel file stesso):
       * righe vuote o che iniziano con '#': ignorate;
+      * un '#' introduce un commento anche a fine riga (rimosso prima di
+        distinguere la coppia chiave=valore dallo shorthand);
       * 'mode = <valore>' (chiave e valore case-insensitive);
       * una riga senza '=' è trattata come shorthand del valore;
-      * un '#' introduce un commento anche a fine riga;
       * chiavi sconosciute ignorate (il formato è estensibile).
     """
-    stripped = line.strip()
-    if not stripped or stripped.startswith("#"):
-        return None
-    if "=" in stripped:
-        key, _, value = stripped.partition("=")
+    # Rimozione del commento (riga completa o fine riga) prima di decidere se
+    # è una coppia chiave=valore: evita che un '=' dentro un commento (es.
+    # "media # nota: alt=function") confonda il parsing.
+    raw = line.split("#", 1)[0].strip()
+    if not raw:
+        return None  # riga vuota o solo commento
+    if "=" in raw:
+        key, _, value = raw.partition("=")
         if key.strip().lower() != "mode":
             return None  # chiave sconosciuta: ignorata
     else:
-        value = stripped
-    value = value.split("#", 1)[0].strip().lower()
+        value = raw
+    value = value.strip().lower()
     if value not in ("function", "media"):
         raise ConfigError(
             f"{path}: riga non valida {line.strip()!r}: "
@@ -196,9 +210,8 @@ def parse_uevent(text: str) -> dict[str, str]:
 
 
 def is_k780(props: dict[str, str]) -> bool:
-    """True se l'uevent corrisponde a una Logitech K780 via USB."""
-    if props.get("HID_NAME", "").strip() != K780_NAME:
-        return False
+    """True se l'uevent corrisponde a una Logitech K780 (USB o Bluetooth)."""
+    name = props.get("HID_NAME", "").strip()
     hid_id = props.get("HID_ID", "").strip()
     parts = hid_id.split(":")
     if len(parts) != 3:
@@ -209,7 +222,8 @@ def is_k780(props: dict[str, str]) -> bool:
         product = int(parts[2], 16)
     except ValueError:
         return False
-    return bus == USB_BUS and vendor == VENDOR_ID and product == PRODUCT_ID
+    expected_name = K780_IDENTITIES.get((bus, vendor, product))
+    return expected_name is not None and name == expected_name
 
 
 def _read_uevent(path: str) -> dict[str, str] | None:
@@ -274,6 +288,20 @@ def write_report(device: str, payload: bytes) -> None:
     """Scrive il report al dispositivo. Lancia K780Error con messaggi chiari."""
     if len(payload) not in (LONG_LEN, SHORT_LEN):
         raise DeviceWriteError(f"report di lunghezza errata: {len(payload)} byte")
+    # Snapshot dell'identità del nodo (rdev) prima della validazione: se
+    # /dev/hidrawN viene riassegnato tra questa lettura e l'apertura
+    # (disconnessione/riaccoppiamento del ricevitore), il confronto con fstat
+    # sotto lo intercetta. Nota: il kernel riutilizza il minor più basso libero,
+    # quindi una periferica che prende il posto di hidrawN potrebbe avere lo
+    # stesso rdev; per questo, dopo l'apertura, si riverifica anche l'identità
+    # sysfs (HID_NAME/HID_ID) prima di scrivere.
+    try:
+        expected_rdev = os.stat(device).st_rdev
+    except OSError as exc:
+        raise DeviceValidationError(
+            f"impossibile verificare {device}: {exc.strerror or exc}"
+        ) from exc
+
     if not validate_device(device):
         raise DeviceValidationError(f"{device} non è una Logitech K780 valida")
 
@@ -296,8 +324,22 @@ def write_report(device: str, payload: bytes) -> None:
     # os.close(fd) solleva a sua volta un OSError in finally.
     pending: K780Error | None = None
     try:
-        if not stat.S_ISCHR(os.fstat(fd).st_mode):
+        opened = os.fstat(fd)
+        if opened.st_rdev != expected_rdev:
+            pending = DeviceValidationError(
+                f"{device} è cambiato tra la lettura iniziale del nodo e l'apertura "
+                "(dispositivo diverso da quello atteso)"
+            )
+        elif not stat.S_ISCHR(opened.st_mode):
             pending = DeviceWriteError(f"{device} non è un dispositivo a caratteri")
+        elif not validate_device(device):
+            # Riverifica dell'identità sysfs (HID_NAME/HID_ID) subito prima
+            # della scrittura: il kernel riutilizza il minor più basso libero,
+            # quindi un altro dispositivo potrebbe aver preso il posto di
+            # hidrawN con lo stesso rdev (il confronto rdev non lo rileva).
+            pending = DeviceValidationError(
+                f"{device} non è più la Logitech K780 validata al momento della scrittura"
+            )
         else:
             written = os.write(fd, payload)
             if written != len(payload):
@@ -447,7 +489,7 @@ def main(argv: list[str] | None = None) -> int:
             if not devices:
                 raise DeviceNotFoundError(
                     "tastiera Logitech K780 non trovata. Assicurati che sia "
-                    "accesa e collegata al ricevitore Unifying (non via Bluetooth)."
+                    "accesa e collegata al ricevitore Unifying oppure via Bluetooth."
                 )
     except DeviceNotFoundError as exc:
         print(f"ERRORE: {exc}", file=sys.stderr)

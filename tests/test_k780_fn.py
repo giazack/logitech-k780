@@ -22,8 +22,21 @@ import re
 import k780_fn
 
 # stat_result finto con st_mode = carattere, per far passare il controllo S_ISCHR.
-CHAR_STAT = os.stat_result((stat.S_IFCHR, 0, 0, 0, 0, 0, 0, 0, 0, 0))
-REG_STAT = os.stat_result((stat.S_IFREG, 0, 0, 0, 0, 0, 0, 0, 0, 0))
+class _FakeStat:
+    """stat_result finto con st_mode/st_rdev selezionabili (per i test di
+    write_report). Nota: os.stat_result costruito da tuple non è affidabile
+    su alcune build Python (st_rdev può valere None), quindi si preferisce
+    questa classe esplicita."""
+
+    def __init__(self, mode=stat.S_IFCHR, rdev=0):
+        self.st_mode = mode
+        self.st_rdev = rdev
+
+
+# stat_result finto: st_mode per S_ISCHR/S_ISREG, st_rdev=0 per il confronto
+# TOCTOU di write_report (il file temporaneo reale ha anch'esso st_rdev=0).
+CHAR_STAT = _FakeStat(mode=stat.S_IFCHR, rdev=0)
+REG_STAT = _FakeStat(mode=stat.S_IFREG, rdev=0)
 
 
 class _FakeSysfs(unittest.TestCase):
@@ -94,6 +107,22 @@ class TestUeventParsing(unittest.TestCase):
 
     def test_is_k780_rejects_bluetooth_bus(self):
         self.assertFalse(k780_fn.is_k780(k780_fn.parse_uevent("HID_NAME=Logitech K780\nHID_ID=0005:0000046D:0000405B\n")))
+
+    def test_is_k780_valid_bluetooth(self):
+        props = k780_fn.parse_uevent("HID_NAME=Keyboard K780\nHID_ID=0005:0000046D:0000B33B\n")
+        self.assertTrue(k780_fn.is_k780(props))
+
+    def test_is_k780_bluetooth_case_insensitive_hex(self):
+        props = k780_fn.parse_uevent("HID_NAME=Keyboard K780\nHID_ID=0005:046d:b33b\n")
+        self.assertTrue(k780_fn.is_k780(props))
+
+    def test_is_k780_rejects_bluetooth_with_usb_name(self):
+        props = k780_fn.parse_uevent("HID_NAME=Logitech K780\nHID_ID=0005:0000046D:0000B33B\n")
+        self.assertFalse(k780_fn.is_k780(props))
+
+    def test_is_k780_rejects_bluetooth_with_usb_product(self):
+        props = k780_fn.parse_uevent("HID_NAME=Keyboard K780\nHID_ID=0005:0000046D:0000405B\n")
+        self.assertFalse(k780_fn.is_k780(props))
 
     def test_is_k780_rejects_wrong_name(self):
         self.assertFalse(k780_fn.is_k780(k780_fn.parse_uevent("HID_NAME=Logitech K830\nHID_ID=0003:0000046D:0000405B\n")))
@@ -252,7 +281,7 @@ class TestWriteReport(unittest.TestCase):
                 k780_fn.write_report(self.path, k780_fn.build_payload("function"))
 
     def test_file_not_found_on_open_raises_device_error(self):
-        # Dispositivo rimosso tra validazione e apertura.
+        # Dispositivo rimosso tra la lettura iniziale del nodo e l'apertura.
         with patch.object(k780_fn, "validate_device", return_value=True), \
              patch.object(k780_fn.os, "open", side_effect=FileNotFoundError("no such device")):
             with self.assertRaises(k780_fn.DeviceWriteError) as ctx:
@@ -292,6 +321,50 @@ class TestWriteReport(unittest.TestCase):
         with patch.object(k780_fn, "validate_device", return_value=False):
             with self.assertRaises(k780_fn.DeviceValidationError):
                 k780_fn.write_report(self.path, k780_fn.build_payload("function"))
+
+    def test_stat_oserror_raises_device_validation_error(self):
+        # Il nodo non è più accessibile prima dell'apertura: si interrompe
+        # qui, senza arrivare a os.open.
+        with patch.object(k780_fn, "validate_device", return_value=True), \
+             patch.object(k780_fn.os, "stat", side_effect=OSError("ENOENT")), \
+             patch.object(k780_fn.os, "open") as mock_open:
+            with self.assertRaises(k780_fn.DeviceValidationError):
+                k780_fn.write_report(self.path, k780_fn.build_payload("function"))
+        mock_open.assert_not_called()
+
+    def test_rdev_mismatch_raises_device_validation_error(self):
+        # TOCTOU: il nodo viene riassegnato tra la lettura iniziale del rdev e
+        # l'apertura -> st_rdev cambia -> non si deve scrivere sul device sbagliato.
+        with patch.object(k780_fn, "validate_device", return_value=True), \
+             patch.object(k780_fn.os, "stat", return_value=_FakeStat(rdev=7)), \
+             patch.object(k780_fn.os, "fstat", return_value=_FakeStat(rdev=8)), \
+             patch.object(k780_fn.os, "write") as mock_write:
+            with self.assertRaises(k780_fn.DeviceValidationError) as ctx:
+                k780_fn.write_report(self.path, k780_fn.build_payload("function"))
+        mock_write.assert_not_called()
+        self.assertIn("tra la lettura iniziale del nodo e l'apertura", str(ctx.exception))
+
+    def test_rdev_match_writes(self):
+        with patch.object(k780_fn, "validate_device", return_value=True), \
+             patch.object(k780_fn.os, "stat", return_value=_FakeStat(rdev=9)), \
+             patch.object(k780_fn.os, "fstat", return_value=_FakeStat(rdev=9)):
+            k780_fn.write_report(self.path, k780_fn.build_payload("function"))
+        with open(self.path, "rb") as fh:
+            self.assertEqual(fh.read(), k780_fn.build_payload("function"))
+
+    def test_revalidation_fails_before_write(self):
+        # Il kernel riutilizza il minor più basso libero: un altro dispositivo
+        # potrebbe prendere il posto di hidrawN con lo stesso rdev (il confronto
+        # rdev non lo rileva). La riverifica sysfs post-apertura blocca la
+        # scrittura.
+        with patch.object(k780_fn, "validate_device", side_effect=[True, False]), \
+             patch.object(k780_fn.os, "stat", return_value=_FakeStat(rdev=9)), \
+             patch.object(k780_fn.os, "fstat", return_value=_FakeStat(rdev=9)), \
+             patch.object(k780_fn.os, "write") as mock_write:
+            with self.assertRaises(k780_fn.DeviceValidationError) as ctx:
+                k780_fn.write_report(self.path, k780_fn.build_payload("function"))
+        mock_write.assert_not_called()
+        self.assertIn("non è più la Logitech K780", str(ctx.exception))
 
 
 class TestMain(unittest.TestCase):
@@ -543,6 +616,20 @@ class TestConfigParsing(unittest.TestCase):
             "media",
         )
 
+    def test_shorthand_with_equals_in_inline_comment(self):
+        # Un '=' dentro un commento inline non deve confondere il parsing
+        # dello shorthand: la riga va interpretata come valore 'media',
+        # non come chiave sconosciuta (né produrre ConfigError).
+        self.assertEqual(
+            k780_fn.load_config_mode(self._write("media # nota: alt=function\n")),
+            "media",
+        )
+        # Anche la forma completa con '=' nel commento deve funzionare.
+        self.assertEqual(
+            k780_fn.load_config_mode(self._write("mode = media # nota: alt=function\n")),
+            "media",
+        )
+
     def test_directory_path_raises_config_error(self):
         with self.assertRaises(k780_fn.ConfigError):
             k780_fn.load_config_mode(self.tmp)
@@ -721,6 +808,58 @@ class TestInstallConfigResolution(unittest.TestCase):
         self.assertEqual(out.strip(), "media")
 
 
+
+class TestInstallScript(unittest.TestCase):
+    """Verifiche difensive di install.sh (HOME, mv -T, restart)."""
+
+    def test_install_sh_uses_restart_not_start(self):
+        # Il fix F1 (start -> restart): su Type=oneshot già attivo, "start" è
+        # un no-op che non riesegue ExecStart, quindi re-eseguire install.sh
+        # non riapplica la config. install.sh deve usare "restart".
+        with open(self._INSTALL_SH, encoding="utf-8") as fh:
+            content = fh.read()
+        self.assertIn(
+            'systemctl --user restart "$SERVICE_NAME"', content
+        )
+        self.assertNotIn(
+            'systemctl --user start "$SERVICE_NAME"', content
+        )
+
+    _ROOT = os.path.dirname(os.path.dirname(os.path.abspath(__file__)))
+    _INSTALL_SH = os.path.join(_ROOT, "install.sh")
+
+    def _run_install(self, env: dict) -> subprocess.CompletedProcess:
+        return subprocess.run(
+            ["bash", self._INSTALL_SH],
+            env=env, capture_output=True, text=True, cwd=self._ROOT,
+        )
+
+    def test_home_unset_fails_with_clear_error(self):
+        # HOME non impostata: nessun messaggio bash grezzo da set -u,
+        # nessun side effect (il check è la prima cosa dopo SCRIPT_DIR).
+        result = self._run_install({k: v for k, v in os.environ.items() if k != "HOME"})
+        self.assertNotEqual(result.returncode, 0)
+        self.assertIn("HOME", result.stderr)
+        self.assertIn("non impostata o vuota", result.stderr)
+
+    def test_home_empty_fails_with_clear_error(self):
+        # HOME vuota: l'installazione non dovrebbe partire sotto /.
+        result = self._run_install({**os.environ, "HOME": ""})
+        self.assertNotEqual(result.returncode, 0)
+        self.assertIn("HOME", result.stderr)
+        self.assertIn("non impostata o vuota", result.stderr)
+
+    def test_mv_uses_T_and_rechecks_target(self):
+        # mv -T + ricontrollo del target subito prima: la race non è
+        # riproducibile in modo deterministico, la garanzia è strutturale.
+        with open(self._INSTALL_SH, encoding="utf-8") as fh:
+            content = fh.read()
+        self.assertIn('mv -T -f "$tmp_dst" "$SERVICE_DST"', content)
+        recheck_pos = content.index('-L "$SERVICE_DST" || ( -e "$SERVICE_DST"')
+        mv_pos = content.index('mv -T -f "$tmp_dst" "$SERVICE_DST"')
+        self.assertLess(recheck_pos, mv_pos)
+
+
 class TestUnitGeneration(unittest.TestCase):
     """Verifica la generazione dell'unità systemd come la fa install.sh.
 
@@ -792,11 +931,14 @@ class TestUnitGeneration(unittest.TestCase):
         self.assertNotIn("@README_DIR@", generated)
         # In ExecStart= il % letterale è raddoppiato (specifier systemd);
         # sed consuma i backslash di fuga, quindi & | restano letterali.
-        # L'unità non passa più la modalità: la legge k780_fn.conf.
+        # L'unità non passa più la modalità: la legge k780_fn.conf. L'interprete
+        # è /usr/bin/env python3, non hardcodato in /usr/bin.
+        expected_exec = script_dir.replace("%", "%%")
         self.assertIn(
-            f'ExecStart=/usr/bin/python3 "{script_dir.replace("%", "%%")}/k780_fn.py"',
+            f'ExecStart=/usr/bin/env python3 "{expected_exec}/k780_fn.py"',
             generated,
         )
+        self.assertNotIn("/usr/bin/python3", generated)
         # Documentation= è un URI: %%25/%20 preposti all'espansione systemd.
         expected_readme_uri = script_dir.replace("%", "%%25").replace(" ", "%%20")
         self.assertIn(f"Documentation=file:{expected_readme_uri}/README.md", generated)
@@ -807,7 +949,7 @@ class TestUnitGeneration(unittest.TestCase):
         # systemd (quoting) lo legge correttamente.
         script_dir = r"/home/test\dir"
         generated = self._generate(script_dir)
-        expected_exec = f'ExecStart=/usr/bin/python3 "{script_dir}/k780_fn.py"'
+        expected_exec = f'ExecStart=/usr/bin/env python3 "{script_dir}/k780_fn.py"'
         self.assertIn(expected_exec, generated)
         # Anche il Documentation= (URI file:) preserva il backslash.
         self.assertIn(f"Documentation=file:{script_dir}/README.md", generated)
@@ -819,7 +961,7 @@ class TestUnitGeneration(unittest.TestCase):
         script_dir = "/home/test$dir"
         generated = self._generate(script_dir)
         self.assertIn(
-            f'ExecStart=/usr/bin/python3 "{script_dir.replace("$", "$$")}/k780_fn.py"',
+            f'ExecStart=/usr/bin/env python3 "{script_dir.replace("$", "$$")}/k780_fn.py"',
             generated,
         )
 
@@ -830,9 +972,16 @@ class TestUnitGeneration(unittest.TestCase):
         script_dir = '/home/a"b'
         generated = self._generate(script_dir)
         self.assertIn(
-            f'ExecStart=/usr/bin/python3 "{script_dir.replace(chr(34), chr(92) + chr(34))}/k780_fn.py"',
+            f'ExecStart=/usr/bin/env python3 "{script_dir.replace(chr(34), chr(92) + chr(34))}/k780_fn.py"',
             generated,
         )
+
+    def test_script_shebang(self):
+        # Il servizio invoca lo script esplicitamente (/usr/bin/env python3),
+        # ma lo shebang mantiene funzionante anche l'esecuzione manuale
+        # ./k780_fn.py (install.sh rende lo script eseguibile).
+        with open(os.path.join(self._ROOT, "k780_fn.py"), encoding="utf-8") as fh:
+            self.assertEqual(fh.readline(), "#!/usr/bin/env python3\n")
 
     def test_template_execstart_has_no_mode_argument(self):
         # Il template deve restare config-driven: ExecStart senza modalità
@@ -845,6 +994,11 @@ class TestUnitGeneration(unittest.TestCase):
         self.assertFalse(line.rstrip().endswith(" function"))
         self.assertFalse(line.rstrip().endswith(" media"))
         self.assertIn("k780_fn.py", line)
+        # Interprete esplicito non hardcodato: /usr/bin/env python3.
+        self.assertIn(
+            'ExecStart=/usr/bin/env python3 "@SCRIPT_DIR@/k780_fn.py"', content
+        )
+        self.assertNotIn("/usr/bin/python3", content)
 
     @unittest.skipUnless(
         shutil.which("systemd-analyze"), "systemd-analyze non disponibile"
@@ -853,7 +1007,10 @@ class TestUnitGeneration(unittest.TestCase):
         # systemd-analyze verify deve accettare entrambi i casi generati
         # dopo il fix (prima del fix: " falliva con "Unbalanced quoting";
         # $ passava il verify ma il servizio si sarebbe rotto a runtime).
-        for i, script_dir in enumerate(("/home/test$dir", '/home/a"b')):
+        # Percorsi realistici sotto tmpdir; ExecStart usa /usr/bin/env python3,
+        # quindi verify controlla solo la sua esistenza, non il path dello script.
+        for i, script_dir in enumerate((os.path.join(self.tmp, "test$dir"),
+                                         os.path.join(self.tmp, 'a"b'))):
             generated = self._generate(script_dir)
             verify_path = os.path.join(self.tmp, f"verify_{i}.service")
             with open(verify_path, "w", encoding="utf-8") as fh:
@@ -874,7 +1031,7 @@ class TestUnitGeneration(unittest.TestCase):
     def test_generated_unit_passes_systemd_analyze_verify(self):
         # Catena completa: escaping -> sed -> interpretazione systemd.
         # %20/%25 grezzi produrrebbero "Slot non valido"; %%20/%%25 no.
-        script_dir = "/home/test dir %50 &|prog"
+        script_dir = os.path.join(self.tmp, "test dir %50 &|prog")
         generated = self._generate(script_dir)
         verify_path = os.path.join(self.tmp, "verify.service")
         with open(verify_path, "w", encoding="utf-8") as fh:

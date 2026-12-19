@@ -4,8 +4,12 @@ Documentation=file:@README_DIR@/README.md
 
 [Service]
 Type=oneshot
+# Lo script è invocato esplicitamente con /usr/bin/env python3: nessun
+# interprete hardcodato in /usr/bin. python3 è risolto nel PATH del manager
+# systemd (che include /usr/bin e /usr/local/bin); per installazioni venv/pyenv
+# è necessario impostare esplicitamente Environment=PATH=<venv>/bin:...
 # Senza argomento lo script legge la modalità da k780_fn.conf (default: function).
-ExecStart=/usr/bin/python3 "@SCRIPT_DIR@/k780_fn.py"
+ExecStart=/usr/bin/env python3 "@SCRIPT_DIR@/k780_fn.py"
 TimeoutStartSec=15
 
 [Install]
